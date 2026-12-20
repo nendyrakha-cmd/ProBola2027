@@ -1,0 +1,6 @@
+{
+  "name": "ProBola2027",
+  "description": "Aplikasi prediksi pertandingan sepak bola real-time untuk liga di seluruh dunia: xG, Over/Under, Handicap Asia/Eropa, tim medis masuk lapangan, kartu kuning/merah, corner, head-to-head 5 laga terakhir, serta statistik lengkap tim dan pemain.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

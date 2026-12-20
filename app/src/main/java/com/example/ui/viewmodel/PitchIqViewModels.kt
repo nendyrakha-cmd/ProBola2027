@@ -1,0 +1,285 @@
+package com.example.ui.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.SavedMatchEntity
+import com.example.data.model.LeagueCatalog
+import com.example.data.model.LeagueInfo
+import com.example.data.model.LeagueRegion
+import com.example.data.model.MatchDetail
+import com.example.data.model.MatchState
+import com.example.data.model.MatchSummary
+import com.example.data.model.StandingRow
+import com.example.data.repository.FootballRepository
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
+
+data class DateOption(
+    val offsetDays: Int,
+    val apiDate: String,
+    val dayLabel: String,
+    val shortDate: String
+)
+
+fun buildDateOptions(): List<DateOption> {
+    val apiFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+    val dayFmt = SimpleDateFormat("EEE", Locale.forLanguageTag("id-ID"))
+    val numFmt = SimpleDateFormat("d MMM", Locale.forLanguageTag("id-ID"))
+    return (-1..3).map { offset ->
+        val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, offset) }
+        val label = when (offset) {
+            -1 -> "Kemarin"
+            0 -> "Hari Ini"
+            1 -> "Besok"
+            else -> dayFmt.format(cal.time).replaceFirstChar { it.uppercase() }
+        }
+        DateOption(
+            offsetDays = offset,
+            apiDate = apiFmt.format(cal.time),
+            dayLabel = label,
+            shortDate = numFmt.format(cal.time)
+        )
+    }
+}
+
+sealed interface MatchesUiState {
+    data object Loading : MatchesUiState
+    data class Success(val matches: List<MatchSummary>) : MatchesUiState
+    data class Error(val message: String) : MatchesUiState
+}
+
+class ScheduleViewModel(
+    private val repository: FootballRepository
+) : ViewModel() {
+    val dateOptions: List<DateOption> = buildDateOptions()
+
+    private val _selectedDate = MutableStateFlow(dateOptions[1]) // Hari Ini
+    val selectedDate: StateFlow<DateOption> = _selectedDate.asStateFlow()
+
+    private val _selectedRegion = MutableStateFlow(LeagueRegion.ALL)
+    val selectedRegion: StateFlow<LeagueRegion> = _selectedRegion.asStateFlow()
+
+    private val _liveOnly = MutableStateFlow(false)
+    val liveOnly: StateFlow<Boolean> = _liveOnly.asStateFlow()
+
+    private val _uiState = MutableStateFlow<MatchesUiState>(MatchesUiState.Loading)
+    val uiState: StateFlow<MatchesUiState> = _uiState.asStateFlow()
+
+    private val _isRefreshing = MutableStateFlow(false)
+    val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
+
+    init {
+        loadMatches()
+    }
+
+    fun selectDate(option: DateOption) {
+        if (_selectedDate.value.apiDate == option.apiDate) return
+        _selectedDate.value = option
+        loadMatches()
+    }
+
+    fun selectRegion(region: LeagueRegion) {
+        _selectedRegion.value = region
+        loadMatches()
+    }
+
+    fun toggleLiveOnly() {
+        _liveOnly.value = !_liveOnly.value
+    }
+
+    fun refresh() {
+        loadMatches(isPullRefresh = true)
+    }
+
+    private fun loadMatches(isPullRefresh: Boolean = false) {
+        viewModelScope.launch {
+            if (isPullRefresh) _isRefreshing.value = true
+            else _uiState.value = MatchesUiState.Loading
+
+            try {
+                val targetSlugs = when (_selectedRegion.value) {
+                    LeagueRegion.ALL -> LeagueCatalog.featuredHomeSlugs
+                    LeagueRegion.POPULAR -> LeagueCatalog.leaguesForRegion(LeagueRegion.POPULAR).map { it.slug }
+                    LeagueRegion.EUROPE -> LeagueCatalog.leaguesForRegion(LeagueRegion.EUROPE).take(16).map { it.slug }
+                    LeagueRegion.ASIA_ID -> LeagueCatalog.leaguesForRegion(LeagueRegion.ASIA_ID).map { it.slug }
+                    LeagueRegion.AMERICAS -> LeagueCatalog.leaguesForRegion(LeagueRegion.AMERICAS).map { it.slug }
+                    LeagueRegion.WORLD -> LeagueCatalog.leaguesForRegion(LeagueRegion.WORLD).map { it.slug }
+                }
+                val list = repository.fetchMatchesForDate(_selectedDate.value.apiDate, targetSlugs)
+                _uiState.value = MatchesUiState.Success(list)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("ScheduleViewModel", "Failed to load matches", e)
+                _uiState.value = MatchesUiState.Error(
+                    e.localizedMessage ?: "Gagal memuat jadwal real-time."
+                )
+            } finally {
+                _isRefreshing.value = false
+            }
+        }
+    }
+
+    fun filterVisible(all: List<MatchSummary>, liveOnly: Boolean): List<MatchSummary> =
+        if (liveOnly) all.filter { it.state == MatchState.LIVE } else all
+}
+
+sealed interface LeagueDetailUiState {
+    data object Loading : LeagueDetailUiState
+    data class Success(
+        val league: LeagueInfo,
+        val fixtures: List<MatchSummary>,
+        val standings: List<StandingRow>
+    ) : LeagueDetailUiState
+    data class Error(val message: String) : LeagueDetailUiState
+}
+
+class LeaguesViewModel(
+    private val repository: FootballRepository
+) : ViewModel() {
+    private val _selectedRegion = MutableStateFlow(LeagueRegion.ALL)
+    val selectedRegion: StateFlow<LeagueRegion> = _selectedRegion.asStateFlow()
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _leagueDetailState = MutableStateFlow<LeagueDetailUiState>(LeagueDetailUiState.Loading)
+    val leagueDetailState: StateFlow<LeagueDetailUiState> = _leagueDetailState.asStateFlow()
+
+    fun setRegion(region: LeagueRegion) {
+        _selectedRegion.value = region
+    }
+
+    fun setQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun getFilteredLeagues(region: LeagueRegion, query: String): List<LeagueInfo> {
+        val base = LeagueCatalog.leaguesForRegion(region)
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) return base
+        return base.filter {
+            it.name.lowercase(Locale.ROOT).contains(q) ||
+                it.country.lowercase(Locale.ROOT).contains(q) ||
+                it.countryCode.lowercase(Locale.ROOT).contains(q)
+        }
+    }
+
+    fun loadLeagueDetail(slug: String) {
+        val info = LeagueCatalog.getLeague(slug)
+        viewModelScope.launch {
+            _leagueDetailState.value = LeagueDetailUiState.Loading
+            try {
+                val fixtures = repository.fetchLeagueFixtures(slug)
+                val standings = repository.fetchStandings(slug)
+                _leagueDetailState.value = LeagueDetailUiState.Success(
+                    league = info,
+                    fixtures = fixtures,
+                    standings = standings
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("LeaguesViewModel", "Failed to load league $slug", e)
+                _leagueDetailState.value = LeagueDetailUiState.Error(
+                    e.localizedMessage ?: "Gagal memuat data liga."
+                )
+            }
+        }
+    }
+}
+
+sealed interface MatchDetailUiState {
+    data object Loading : MatchDetailUiState
+    data class Success(val detail: MatchDetail) : MatchDetailUiState
+    data class Error(val message: String) : MatchDetailUiState
+}
+
+class MatchDetailViewModel(
+    private val repository: FootballRepository,
+    private val eventId: String,
+    private val leagueSlug: String
+) : ViewModel() {
+    private val _uiState = MutableStateFlow<MatchDetailUiState>(MatchDetailUiState.Loading)
+    val uiState: StateFlow<MatchDetailUiState> = _uiState.asStateFlow()
+
+    val isSaved: StateFlow<Boolean> = repository.observeIsSaved(eventId)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    init {
+        loadDetail()
+    }
+
+    fun loadDetail() {
+        viewModelScope.launch {
+            _uiState.value = MatchDetailUiState.Loading
+            try {
+                val detail = repository.fetchMatchDetail(eventId, leagueSlug)
+                _uiState.value = MatchDetailUiState.Success(detail)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("MatchDetailViewModel", "Failed to load detail for $eventId", e)
+                _uiState.value = MatchDetailUiState.Error(
+                    e.localizedMessage ?: "Gagal memuat detail pertandingan."
+                )
+            }
+        }
+    }
+
+    fun toggleBookmark() {
+        val current = (_uiState.value as? MatchDetailUiState.Success)?.detail ?: return
+        viewModelScope.launch {
+            repository.toggleSave(current, isSaved.value)
+        }
+    }
+}
+
+class SavedViewModel(
+    private val repository: FootballRepository
+) : ViewModel() {
+    val savedMatches: StateFlow<List<SavedMatchEntity>> = repository.observeSavedMatches()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    fun removeSaved(eventId: String) {
+        viewModelScope.launch {
+            repository.removeSaved(eventId)
+        }
+    }
+}
+
+class AppViewModelFactory(
+    private val repository: FootballRepository
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T = when {
+        modelClass.isAssignableFrom(ScheduleViewModel::class.java) -> ScheduleViewModel(repository) as T
+        modelClass.isAssignableFrom(LeaguesViewModel::class.java) -> LeaguesViewModel(repository) as T
+        modelClass.isAssignableFrom(SavedViewModel::class.java) -> SavedViewModel(repository) as T
+        else -> throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+}
+
+class MatchDetailViewModelFactory(
+    private val repository: FootballRepository,
+    private val eventId: String,
+    private val leagueSlug: String
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T {
+        if (modelClass.isAssignableFrom(MatchDetailViewModel::class.java)) {
+            return MatchDetailViewModel(repository, eventId, leagueSlug) as T
+        }
+        throw IllegalArgumentException("Unknown ViewModel class: ${modelClass.name}")
+    }
+}
