@@ -7,6 +7,8 @@ import com.example.data.local.SavedMatchDao
 import com.example.data.local.SavedMatchEntity
 import com.example.data.model.H2HMatch
 import com.example.data.model.LeagueCatalog
+import com.example.data.model.LeagueInfo
+import com.example.data.model.LeagueRegion
 import com.example.data.model.MatchDetail
 import com.example.data.model.MatchState
 import com.example.data.model.MatchSummary
@@ -14,6 +16,8 @@ import com.example.data.model.PlayerStat
 import com.example.data.model.StandingRow
 import com.example.data.model.TeamMatchStats
 import com.example.data.prediction.PredictionEngine
+import com.example.data.remote.ApiFootballCoordinator
+import com.example.data.remote.ApiFootballParser
 import com.example.data.remote.EspnApiService
 import com.example.data.remote.EspnParser
 import kotlinx.coroutines.Dispatchers
@@ -35,16 +39,22 @@ data class ProgressiveMatchesUpdate(
     val matches: List<MatchSummary>,
     val isLoadingMore: Boolean,
     val loadedLeagues: Int,
-    val totalLeagues: Int
+    val totalLeagues: Int,
+    val dataSourceLabel: String = "ESPN Publik",
+    val noticeMessage: String? = null
 )
 
 class FootballRepository(
     private val api: EspnApiService,
     private val savedMatchDao: SavedMatchDao,
-    private val aiRepository: AiPredictionRepository = PlaceholderAiPredictionRepository()
+    private val aiRepository: AiPredictionRepository = PlaceholderAiPredictionRepository(),
+    private val apiFootball: ApiFootballCoordinator? = null
 ) {
     private val matchCache = ConcurrentHashMap<String, MatchSummary>()
     private val standingsCache = ConcurrentHashMap<String, List<StandingRow>>()
+
+    fun getLeagueInfo(slug: String): LeagueInfo =
+        apiFootball?.getLeagueInfo(slug) ?: LeagueCatalog.getLeague(slug)
 
     private fun apiLeagueSlug(leagueSlug: String): String =
         if (leagueSlug == "global.soccer" || leagueSlug.startsWith("espn.l")) "all" else leagueSlug
@@ -70,15 +80,41 @@ class FootballRepository(
     }
 
     /**
-     * Streams fixtures progressively like AiScore:
-     * Batch 1 fetches the featured popular leagues + global `soccer/all/scoreboard` catch-all immediately.
-     * Remaining batches stream all other leagues in parallel with bounded concurrency (12).
+     * Streams fixtures progressively:
+     * - When API-Football key is configured, fetches ALL 1,000+ leagues in 1 quota-cached call first.
+     * - Falls back seamlessly to ESPN's global feed + 90+ leagues if unconfigured, quota-limited, or failing.
      */
     fun streamMatchesForDate(
         dateYyyyMmDd: String,
+        region: LeagueRegion = LeagueRegion.ALL,
         leagueSlugs: List<String> = LeagueCatalog.allLeagues.map { it.slug },
-        includeGlobalCatchAll: Boolean = true
+        includeGlobalCatchAll: Boolean = true,
+        forceRefresh: Boolean = false
     ): Flow<ProgressiveMatchesUpdate> = flow {
+        var fallbackNotice: String? = null
+        if (apiFootball != null) {
+            val outcome = apiFootball.fetchDayMatches(dateYyyyMmDd, forceRefresh = forceRefresh)
+            val afMatches = outcome.data
+            if (afMatches != null && afMatches.isNotEmpty()) {
+                afMatches.forEach { matchCache[it.eventId] = it }
+                val filtered = sortMatches(apiFootball.filterByRegion(afMatches, region))
+                val uniqueLeagues = filtered.map { it.leagueSlug }.distinct().size
+                emit(
+                    ProgressiveMatchesUpdate(
+                        matches = filtered,
+                        isLoadingMore = false,
+                        loadedLeagues = uniqueLeagues,
+                        totalLeagues = uniqueLeagues,
+                        dataSourceLabel = "API-Football v3",
+                        noticeMessage = null
+                    )
+                )
+                return@flow
+            } else if (!outcome.errorMessage.isNullOrBlank()) {
+                fallbackNotice = "API-Football: ${outcome.errorMessage.take(90)}. Menampilkan data cadangan ESPN."
+            }
+        }
+
         val orderedSlugs = leagueSlugs.distinct().let { slugs ->
             val featuredSet = LeagueCatalog.featuredHomeSlugs.toSet()
             val priority = slugs.filter { it in featuredSet }
@@ -145,7 +181,9 @@ class FootballRepository(
                 matches = afterFirst,
                 isLoadingMore = leftoverAfterFirst.isNotEmpty(),
                 loadedLeagues = loadedCount,
-                totalLeagues = totalLeagues
+                totalLeagues = totalLeagues,
+                dataSourceLabel = "ESPN Publik",
+                noticeMessage = fallbackNotice
             )
         )
 
@@ -174,7 +212,9 @@ class FootballRepository(
                     matches = snapshot,
                     isLoadingMore = idx < chunks.lastIndex,
                     loadedLeagues = loadedCount,
-                    totalLeagues = totalLeagues
+                    totalLeagues = totalLeagues,
+                    dataSourceLabel = "ESPN Publik",
+                    noticeMessage = fallbackNotice
                 )
             )
         }
@@ -206,6 +246,11 @@ class FootballRepository(
     }
 
     suspend fun fetchLeagueFixtures(leagueSlug: String): List<MatchSummary> = withContext(Dispatchers.IO) {
+        if (ApiFootballParser.isApiFootballSlug(leagueSlug) && apiFootball != null) {
+            val afList = apiFootball.fetchLeagueFixtures(leagueSlug)
+            afList.forEach { matchCache[it.eventId] = it }
+            return@withContext sortMatches(afList.distinctBy { it.eventId })
+        }
         val apiSlug = apiLeagueSlug(leagueSlug)
         val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
         val startCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -2) }
@@ -237,6 +282,9 @@ class FootballRepository(
 
     suspend fun fetchStandings(leagueSlug: String, forceRefresh: Boolean = false): List<StandingRow> =
         withContext(Dispatchers.IO) {
+            if (ApiFootballParser.isApiFootballSlug(leagueSlug) && apiFootball != null) {
+                return@withContext apiFootball.fetchStandings(leagueSlug, forceRefresh)
+            }
             val apiSlug = apiLeagueSlug(leagueSlug)
             if (apiSlug == "all") return@withContext emptyList()
             if (!forceRefresh) {
@@ -256,6 +304,11 @@ class FootballRepository(
     fun getCachedMatch(eventId: String): MatchSummary? = matchCache[eventId]
 
     suspend fun fetchMatchDetail(eventId: String, leagueSlug: String): MatchDetail = withContext(Dispatchers.IO) {
+        if (ApiFootballParser.isApiFootballEvent(eventId) && apiFootball != null) {
+            val detail = apiFootball.fetchMatchDetail(eventId, leagueSlug, matchCache[eventId], aiRepository)
+            matchCache[eventId] = detail.summary
+            return@withContext detail
+        }
         val apiSlug = apiLeagueSlug(leagueSlug)
         // Resolve base summary (from cache or fresh league scoreboard)
         val cached = matchCache[eventId] ?: run {

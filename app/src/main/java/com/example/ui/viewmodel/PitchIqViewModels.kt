@@ -12,6 +12,7 @@ import com.example.data.model.MatchDetail
 import com.example.data.model.MatchState
 import com.example.data.model.MatchSummary
 import com.example.data.model.StandingRow
+import com.example.data.remote.ApiFootballParser
 import com.example.data.repository.FootballRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -66,7 +67,9 @@ sealed interface MatchesUiState {
         val matches: List<MatchSummary>,
         val isLoadingMore: Boolean = false,
         val loadedLeagues: Int = 0,
-        val totalLeagues: Int = 0
+        val totalLeagues: Int = 0,
+        val dataSourceLabel: String = "ESPN Publik",
+        val noticeMessage: String? = null
     ) : MatchesUiState
     data class Error(val message: String) : MatchesUiState
 }
@@ -153,14 +156,18 @@ class ScheduleViewModel(
                 val includeGlobal = region == LeagueRegion.ALL
                 repository.streamMatchesForDate(
                     dateYyyyMmDd = _selectedDate.value.apiDate,
+                    region = region,
                     leagueSlugs = targetSlugs,
-                    includeGlobalCatchAll = includeGlobal
+                    includeGlobalCatchAll = includeGlobal,
+                    forceRefresh = isPullRefresh
                 ).collect { update ->
                     _uiState.value = MatchesUiState.Success(
                         matches = update.matches,
                         isLoadingMore = update.isLoadingMore,
                         loadedLeagues = update.loadedLeagues,
-                        totalLeagues = update.totalLeagues
+                        totalLeagues = update.totalLeagues,
+                        dataSourceLabel = update.dataSourceLabel,
+                        noticeMessage = update.noticeMessage
                     )
                     if (_isRefreshing.value) _isRefreshing.value = false
                 }
@@ -205,7 +212,10 @@ class ScheduleViewModel(
                 compareByDescending<Map.Entry<String, List<MatchSummary>>> { entry ->
                     entry.value.any { it.state == MatchState.LIVE }
                 }.thenByDescending { entry ->
-                    LeagueCatalog.bySlug[entry.key]?.isPopular == true
+                    val slug = entry.key
+                    val afId = ApiFootballParser.extractLeagueId(slug)
+                    (afId != null && ApiFootballParser.isPopularLeague(afId)) ||
+                        LeagueCatalog.bySlug[slug]?.isPopular == true
                 }.thenByDescending { entry ->
                     entry.value.size
                 }.thenBy { entry ->
@@ -257,8 +267,10 @@ class LeaguesViewModel(
         }
     }
 
+    fun getLeagueInfo(slug: String): LeagueInfo = repository.getLeagueInfo(slug)
+
     fun loadLeagueDetail(slug: String) {
-        val info = LeagueCatalog.getLeague(slug)
+        val info = repository.getLeagueInfo(slug)
         viewModelScope.launch {
             _leagueDetailState.value = LeagueDetailUiState.Loading
             try {

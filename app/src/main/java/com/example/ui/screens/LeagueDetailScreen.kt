@@ -61,7 +61,7 @@ fun LeagueDetailScreen(
     onMatchClick: (MatchSummary) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val leagueInfo = remember(leagueSlug) { LeagueCatalog.getLeague(leagueSlug) }
+    val leagueInfo = remember(leagueSlug) { viewModel.getLeagueInfo(leagueSlug) }
     val state by viewModel.leagueDetailState.collectAsStateWithLifecycle()
     var selectedTab by remember { mutableIntStateOf(0) }
 

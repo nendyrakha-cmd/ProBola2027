@@ -47,6 +47,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.example.data.ai.PlaceholderAiPredictionRepository
 import com.example.data.local.PitchIqDatabase
+import com.example.data.remote.ApiFootballCoordinator
+import com.example.data.remote.ApiFootballService
 import com.example.data.remote.EspnApiService
 import com.example.data.repository.FootballRepository
 import com.example.ui.screens.LeagueDetailScreen
@@ -112,10 +114,14 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val db = PitchIqDatabase.getInstance(applicationContext)
+        val apiFootballCoordinator = if (ApiFootballService.isKeyConfigured()) {
+            ApiFootballCoordinator(ApiFootballService.create())
+        } else null
         val repository = FootballRepository(
             api = EspnApiService.create(),
             savedMatchDao = db.savedMatchDao(),
-            aiRepository = PlaceholderAiPredictionRepository()
+            aiRepository = PlaceholderAiPredictionRepository(),
+            apiFootball = apiFootballCoordinator
         )
 
         setContent {

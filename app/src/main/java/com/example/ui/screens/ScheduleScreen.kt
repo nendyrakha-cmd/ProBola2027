@@ -105,6 +105,8 @@ fun ScheduleScreen(
     val isLoadingMore = successState?.isLoadingMore == true
     val loadedLeagues = successState?.loadedLeagues ?: 0
     val totalLeagues = successState?.totalLeagues ?: 0
+    val dataSourceLabel = successState?.dataSourceLabel ?: "ESPN Publik"
+    val noticeMessage = successState?.noticeMessage
 
     val liveCount = remember(allMatches) { allMatches.count { it.state == MatchState.LIVE } }
     val upcomingCount = remember(allMatches) { allMatches.count { it.state == MatchState.PRE } }
@@ -261,6 +263,38 @@ fun ScheduleScreen(
             }
 
             is MatchesUiState.Success -> {
+                if (!noticeMessage.isNullOrBlank()) {
+                    item(key = "source_notice") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .testTag("source_fallback_notice"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.28f),
+                            border = BorderStroke(0.75.dp, CrimsonLive.copy(alpha = 0.4f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.ErrorOutline,
+                                    contentDescription = null,
+                                    tint = CrimsonLive,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = noticeMessage,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (isLoadingMore) {
                     item(key = "loading_more_banner") {
                         Surface(
@@ -346,7 +380,7 @@ fun ScheduleScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "$leagueCount liga aktif · Ketuk laga untuk 14 rekomendasi pilihan, xG, O/U, Handicap, Medis, Kartu & Corner.",
+                                    text = "$dataSourceLabel · $leagueCount liga aktif · Ketuk laga untuk 14 rekomendasi pilihan, xG, O/U, Handicap, Medis, Kartu & Corner.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
