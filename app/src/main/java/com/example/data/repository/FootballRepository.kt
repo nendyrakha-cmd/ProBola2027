@@ -21,8 +21,22 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+
+data class ProgressiveMatchesUpdate(
+    val matches: List<MatchSummary>,
+    val isLoadingMore: Boolean,
+    val loadedLeagues: Int,
+    val totalLeagues: Int
+)
 
 class FootballRepository(
     private val api: EspnApiService,
@@ -32,65 +46,204 @@ class FootballRepository(
     private val matchCache = ConcurrentHashMap<String, MatchSummary>()
     private val standingsCache = ConcurrentHashMap<String, List<StandingRow>>()
 
+    private fun apiLeagueSlug(leagueSlug: String): String =
+        if (leagueSlug == "global.soccer" || leagueSlug.startsWith("espn.l")) "all" else leagueSlug
+
+    private fun sortMatches(list: List<MatchSummary>): List<MatchSummary> =
+        list.sortedWith(
+            compareBy<MatchSummary> {
+                when (it.state) {
+                    MatchState.LIVE -> 0
+                    MatchState.PRE -> 1
+                    MatchState.POST -> 2
+                }
+            }.thenBy { it.kickoffIso }
+        )
+
+    private fun isBetterLeagueTag(candidate: MatchSummary, existing: MatchSummary): Boolean {
+        val existingIsGeneric = existing.leagueSlug == "global.soccer" || existing.leagueSlug.startsWith("espn.l")
+        val candidateIsGeneric = candidate.leagueSlug == "global.soccer" || candidate.leagueSlug.startsWith("espn.l")
+        if (existingIsGeneric && !candidateIsGeneric) return true
+        val existingInCatalog = LeagueCatalog.bySlug.containsKey(existing.leagueSlug)
+        val candidateInCatalog = LeagueCatalog.bySlug.containsKey(candidate.leagueSlug)
+        return !existingInCatalog && candidateInCatalog
+    }
+
+    /**
+     * Streams fixtures progressively like AiScore:
+     * Batch 1 fetches the featured popular leagues + global `soccer/all/scoreboard` catch-all immediately.
+     * Remaining batches stream all other leagues in parallel with bounded concurrency (12).
+     */
+    fun streamMatchesForDate(
+        dateYyyyMmDd: String,
+        leagueSlugs: List<String> = LeagueCatalog.allLeagues.map { it.slug },
+        includeGlobalCatchAll: Boolean = true
+    ): Flow<ProgressiveMatchesUpdate> = flow {
+        val orderedSlugs = leagueSlugs.distinct().let { slugs ->
+            val featuredSet = LeagueCatalog.featuredHomeSlugs.toSet()
+            val priority = slugs.filter { it in featuredSet }
+            val rest = slugs.filter { it !in featuredSet }
+            priority to rest
+        }
+        val prioritySlugs = orderedSlugs.first
+        val remainingSlugs = orderedSlugs.second
+        val totalLeagues = prioritySlugs.size + remainingSlugs.size
+        var loadedCount = 0
+        val mergedById = LinkedHashMap<String, MatchSummary>()
+        val semaphore = Semaphore(12)
+
+        fun mergeAndSort(incoming: List<MatchSummary>): List<MatchSummary> {
+            for (m in incoming) {
+                val prev = mergedById[m.eventId]
+                if (prev == null || isBetterLeagueTag(m, prev)) {
+                    mergedById[m.eventId] = m
+                    matchCache[m.eventId] = m
+                }
+            }
+            return sortMatches(mergedById.values.toList())
+        }
+
+        // Batch 1: global catch-all + popular priority leagues so UI renders fast
+        val firstBatchSlugs = if (prioritySlugs.isNotEmpty()) prioritySlugs else remainingSlugs.take(15)
+        val leftoverAfterFirst = if (prioritySlugs.isNotEmpty()) remainingSlugs else remainingSlugs.drop(15)
+
+        val firstBatchResults = coroutineScope {
+            val globalJob = if (includeGlobalCatchAll) {
+                async {
+                    try {
+                        val raw = api.getScoreboard("all", dateYyyyMmDd, limit = 200).string()
+                        EspnParser.parseGlobalScoreboard(raw)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Global scoreboard fetch failed ($dateYyyyMmDd): ${e.message}")
+                        emptyList()
+                    }
+                }
+            } else null
+
+            val leagueJobs = firstBatchSlugs.map { slug ->
+                async {
+                    semaphore.withPermit {
+                        try {
+                            val raw = api.getScoreboard(slug, dateYyyyMmDd).string()
+                            EspnParser.parseScoreboard(raw, slug)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Scoreboard fetch failed for $slug ($dateYyyyMmDd): ${e.message}")
+                            emptyList()
+                        }
+                    }
+                }
+            }
+            buildList {
+                globalJob?.let { addAll(it.await()) }
+                addAll(leagueJobs.awaitAll().flatten())
+            }
+        }
+        loadedCount += firstBatchSlugs.size
+        val afterFirst = mergeAndSort(firstBatchResults)
+        emit(
+            ProgressiveMatchesUpdate(
+                matches = afterFirst,
+                isLoadingMore = leftoverAfterFirst.isNotEmpty(),
+                loadedLeagues = loadedCount,
+                totalLeagues = totalLeagues
+            )
+        )
+
+        // Remaining batches: stream all other leagues in chunks of 15
+        val chunks = leftoverAfterFirst.chunked(15)
+        chunks.forEachIndexed { idx, chunk ->
+            val chunkResults = coroutineScope {
+                chunk.map { slug ->
+                    async {
+                        semaphore.withPermit {
+                            try {
+                                val raw = api.getScoreboard(slug, dateYyyyMmDd).string()
+                                EspnParser.parseScoreboard(raw, slug)
+                            } catch (e: Exception) {
+                                Log.w(TAG, "Scoreboard fetch failed for $slug ($dateYyyyMmDd): ${e.message}")
+                                emptyList()
+                            }
+                        }
+                    }
+                }.awaitAll().flatten()
+            }
+            loadedCount += chunk.size
+            val snapshot = mergeAndSort(chunkResults)
+            emit(
+                ProgressiveMatchesUpdate(
+                    matches = snapshot,
+                    isLoadingMore = idx < chunks.lastIndex,
+                    loadedLeagues = loadedCount,
+                    totalLeagues = totalLeagues
+                )
+            )
+        }
+    }.flowOn(Dispatchers.IO)
+
     suspend fun fetchMatchesForDate(
         dateYyyyMmDd: String,
         leagueSlugs: List<String> = LeagueCatalog.featuredHomeSlugs
     ): List<MatchSummary> = withContext(Dispatchers.IO) {
+        val semaphore = Semaphore(12)
         val batches = coroutineScope {
             leagueSlugs.map { slug ->
                 async {
-                    try {
-                        val raw = api.getScoreboard(slug, dateYyyyMmDd).string()
-                        EspnParser.parseScoreboard(raw, slug)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Scoreboard fetch failed for $slug ($dateYyyyMmDd): ${e.message}")
-                        emptyList()
+                    semaphore.withPermit {
+                        try {
+                            val raw = api.getScoreboard(slug, dateYyyyMmDd).string()
+                            EspnParser.parseScoreboard(raw, slug)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Scoreboard fetch failed for $slug ($dateYyyyMmDd): ${e.message}")
+                            emptyList()
+                        }
                     }
                 }
             }.awaitAll()
         }
-        val all = batches.flatten()
-            .distinctBy { it.eventId }
-            .sortedWith(
-                compareBy<MatchSummary> {
-                    when (it.state) {
-                        MatchState.LIVE -> 0
-                        MatchState.PRE -> 1
-                        MatchState.POST -> 2
-                    }
-                }.thenBy { it.kickoffIso }
-            )
+        val all = sortMatches(batches.flatten().distinctBy { it.eventId })
         all.forEach { matchCache[it.eventId] = it }
         all
     }
 
     suspend fun fetchLeagueFixtures(leagueSlug: String): List<MatchSummary> = withContext(Dispatchers.IO) {
-        try {
-            val raw = api.getScoreboard(leagueSlug, null).string()
-            val list = EspnParser.parseScoreboard(raw, leagueSlug)
-            list.forEach { matchCache[it.eventId] = it }
-            list.sortedWith(
-                compareBy<MatchSummary> {
-                    when (it.state) {
-                        MatchState.LIVE -> 0
-                        MatchState.PRE -> 1
-                        MatchState.POST -> 2
-                    }
-                }.thenBy { it.kickoffIso }
-            )
+        val apiSlug = apiLeagueSlug(leagueSlug)
+        val fmt = SimpleDateFormat("yyyyMMdd", Locale.US)
+        val startCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -2) }
+        val endCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, 5) }
+        val dateRange = "${fmt.format(startCal.time)}-${fmt.format(endCal.time)}"
+
+        val rangedList = try {
+            val raw = api.getScoreboard(apiSlug, dateRange, limit = 100).string()
+            EspnParser.parseScoreboard(raw, leagueSlug)
         } catch (e: Exception) {
-            Log.w(TAG, "League fixtures failed for $leagueSlug: ${e.message}")
+            Log.w(TAG, "Ranged league fixtures failed for $leagueSlug ($dateRange): ${e.message}")
             emptyList()
         }
+
+        val finalList = if (rangedList.isNotEmpty()) {
+            rangedList
+        } else {
+            try {
+                val raw = api.getScoreboard(apiSlug, null).string()
+                EspnParser.parseScoreboard(raw, leagueSlug)
+            } catch (e: Exception) {
+                Log.w(TAG, "League fixtures fallback failed for $leagueSlug: ${e.message}")
+                emptyList()
+            }
+        }
+        finalList.forEach { matchCache[it.eventId] = it }
+        sortMatches(finalList.distinctBy { it.eventId })
     }
 
     suspend fun fetchStandings(leagueSlug: String, forceRefresh: Boolean = false): List<StandingRow> =
         withContext(Dispatchers.IO) {
+            val apiSlug = apiLeagueSlug(leagueSlug)
+            if (apiSlug == "all") return@withContext emptyList()
             if (!forceRefresh) {
                 standingsCache[leagueSlug]?.let { if (it.isNotEmpty()) return@withContext it }
             }
             try {
-                val raw = api.getStandings(leagueSlug).string()
+                val raw = api.getStandings(apiSlug).string()
                 val rows = EspnParser.parseStandings(raw)
                 if (rows.isNotEmpty()) standingsCache[leagueSlug] = rows
                 rows
@@ -103,6 +256,7 @@ class FootballRepository(
     fun getCachedMatch(eventId: String): MatchSummary? = matchCache[eventId]
 
     suspend fun fetchMatchDetail(eventId: String, leagueSlug: String): MatchDetail = withContext(Dispatchers.IO) {
+        val apiSlug = apiLeagueSlug(leagueSlug)
         // Resolve base summary (from cache or fresh league scoreboard)
         val cached = matchCache[eventId] ?: run {
             fetchLeagueFixtures(leagueSlug)
@@ -116,7 +270,7 @@ class FootballRepository(
         val (summaryParsed, homeFormPair, awayFormPair, standings) = coroutineScope {
             val summaryJob = async {
                 try {
-                    val raw = api.getMatchSummary(leagueSlug, eventId).string()
+                    val raw = api.getMatchSummary(apiSlug, eventId).string()
                     EspnParser.parseSummary(raw, homeId, cached.homeTeam.shortName, cached.awayTeam.shortName)
                 } catch (e: Exception) {
                     Log.w(TAG, "Match summary failed: ${e.message}")
@@ -126,7 +280,7 @@ class FootballRepository(
             val homeSchedJob = async {
                 if (homeId.isBlank()) emptyList<H2HMatch>() to TeamMatchStats()
                 else try {
-                    val raw = api.getTeamSchedule(leagueSlug, homeId).string()
+                    val raw = api.getTeamSchedule(apiSlug, homeId).string()
                     EspnParser.parseTeamScheduleForm(raw, homeId)
                 } catch (e: Exception) {
                     Log.w(TAG, "Home schedule failed: ${e.message}")
@@ -136,7 +290,7 @@ class FootballRepository(
             val awaySchedJob = async {
                 if (awayId.isBlank()) emptyList<H2HMatch>() to TeamMatchStats()
                 else try {
-                    val raw = api.getTeamSchedule(leagueSlug, awayId).string()
+                    val raw = api.getTeamSchedule(apiSlug, awayId).string()
                     EspnParser.parseTeamScheduleForm(raw, awayId)
                 } catch (e: Exception) {
                     Log.w(TAG, "Away schedule failed: ${e.message}")
@@ -158,7 +312,7 @@ class FootballRepository(
                 val hJob = async {
                     if (homeId.isBlank()) emptyList()
                     else try {
-                        EspnParser.parseTeamRoster(api.getTeamRoster(leagueSlug, homeId).string(), true)
+                        EspnParser.parseTeamRoster(api.getTeamRoster(apiSlug, homeId).string(), true)
                     } catch (_: Exception) {
                         emptyList()
                     }
@@ -166,7 +320,7 @@ class FootballRepository(
                 val aJob = async {
                     if (awayId.isBlank()) emptyList()
                     else try {
-                        EspnParser.parseTeamRoster(api.getTeamRoster(leagueSlug, awayId).string(), false)
+                        EspnParser.parseTeamRoster(api.getTeamRoster(apiSlug, awayId).string(), false)
                     } catch (_: Exception) {
                         emptyList()
                     }

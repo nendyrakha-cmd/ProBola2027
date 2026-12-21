@@ -49,71 +49,192 @@ object EspnParser {
         val result = mutableListOf<MatchSummary>()
         for (i in 0 until events.length()) {
             val event = events.optJSONObject(i) ?: continue
-            val eventId = event.optString("id").takeIf { it.isNotBlank() } ?: continue
-            val comp = event.optJSONArray("competitions")?.optJSONObject(0) ?: continue
-            val competitors = comp.optJSONArray("competitors") ?: continue
-            if (competitors.length() < 2) continue
-
-            var homeObj: JSONObject? = null
-            var awayObj: JSONObject? = null
-            for (c in 0 until competitors.length()) {
-                val item = competitors.optJSONObject(c) ?: continue
-                if (item.optString("homeAway") == "home") homeObj = item
-                else awayObj = item
-            }
-            if (homeObj == null || awayObj == null) {
-                homeObj = competitors.optJSONObject(0)
-                awayObj = competitors.optJSONObject(1)
-            }
-            if (homeObj == null || awayObj == null) continue
-
-            val statusObj = event.optJSONObject("status") ?: comp.optJSONObject("status")
-            val statusType = statusObj?.optJSONObject("type")
-            val stateStr = statusType?.optString("state").orEmpty()
-            val state = when (stateStr) {
-                "in" -> MatchState.LIVE
-                "post" -> MatchState.POST
-                else -> MatchState.PRE
-            }
-            val displayClock = statusObj?.optString("displayClock").orEmpty()
-            val shortDetail = statusType?.optString("shortDetail").orEmpty()
-            val elapsedMinute = parseMinute(displayClock.ifBlank { shortDetail })
-            val isoDate = event.optString("date").ifBlank { comp.optString("date") }
-            val (timeDisp, dateDisp) = formatIsoDate(isoDate)
-
-            val statusLabel = when (state) {
-                MatchState.LIVE -> if (displayClock.isNotBlank()) displayClock else shortDetail.ifBlank { "LIVE" }
-                MatchState.POST -> when {
-                    shortDetail.contains("PEN", ignoreCase = true) -> "PEN"
-                    shortDetail.contains("AET", ignoreCase = true) -> "AET"
-                    else -> "FT"
-                }
-                MatchState.PRE -> timeDisp
-            }
-
-            val venueObj = comp.optJSONObject("venue")
-            val venueName = venueObj?.optString("fullName").orEmpty()
-
-            result.add(
-                MatchSummary(
-                    eventId = eventId,
-                    leagueSlug = leagueSlug,
-                    leagueName = leagueName,
-                    leagueCountry = leagueMeta.country,
-                    leagueCountryCode = leagueMeta.countryCode,
-                    homeTeam = parseTeam(homeObj, state != MatchState.PRE),
-                    awayTeam = parseTeam(awayObj, state != MatchState.PRE),
-                    kickoffIso = isoDate,
-                    kickoffTimeDisplay = timeDisp,
-                    dateDisplay = dateDisp,
-                    state = state,
-                    statusLabel = statusLabel,
-                    elapsedMinute = elapsedMinute,
-                    venue = venueName
-                )
-            )
+            parseScoreboardEvent(
+                event = event,
+                leagueSlug = leagueSlug,
+                leagueName = leagueName,
+                country = leagueMeta.country,
+                countryCode = leagueMeta.countryCode
+            )?.let { result.add(it) }
         }
         return result
+    }
+
+    /**
+     * Parses ESPN's global catch-all feed (`apis/site/v2/sports/soccer/all/scoreboard`),
+     * resolving each event's league slug, display name, and country code defensively.
+     */
+    fun parseGlobalScoreboard(jsonStr: String): List<MatchSummary> {
+        val root = JSONObject(jsonStr)
+        val events = root.optJSONArray("events") ?: return emptyList()
+
+        // Build lookup map from root "leagues" array when provided by ESPN
+        val rootLeagueNamesBySlug = mutableMapOf<String, String>()
+        val rootLeagueAbbrevBySlug = mutableMapOf<String, String>()
+        val rootLeagues = root.optJSONArray("leagues")
+        if (rootLeagues != null) {
+            for (i in 0 until rootLeagues.length()) {
+                val lg = rootLeagues.optJSONObject(i) ?: continue
+                val slug = lg.optString("slug").takeIf { it.isNotBlank() } ?: continue
+                lg.optString("name").takeIf { it.isNotBlank() }?.let { rootLeagueNamesBySlug[slug] = it }
+                lg.optString("abbreviation").takeIf { it.isNotBlank() }?.let { rootLeagueAbbrevBySlug[slug] = it }
+            }
+        }
+
+        val result = mutableListOf<MatchSummary>()
+        for (i in 0 until events.length()) {
+            val event = events.optJSONObject(i) ?: continue
+            val comp = event.optJSONArray("competitions")?.optJSONObject(0)
+            val resolvedSlug = resolveLeagueSlug(event, comp)
+            val catalogInfo = LeagueCatalog.bySlug[resolvedSlug]
+
+            val rawLeagueName = event.optJSONObject("league")?.optString("name")
+                ?.takeIf { it.isNotBlank() }
+                ?: comp?.optJSONObject("league")?.optString("name")?.takeIf { it.isNotBlank() }
+                ?: event.optJSONObject("season")?.optString("slug")?.let { rootLeagueNamesBySlug[it] }
+                ?: rootLeagueNamesBySlug[resolvedSlug]
+                ?: event.optString("shortName").takeIf { it.contains(" - ") }?.substringBefore(" - ")?.trim()
+                ?: catalogInfo?.name
+                ?: resolvedSlug.ifBlank { "Sepak Bola Dunia" }
+
+            val leagueSlug = resolvedSlug.ifBlank { "global.soccer" }
+            val leagueName = catalogInfo?.name ?: rawLeagueName
+            val country = catalogInfo?.country ?: "Internasional"
+            val countryCode = catalogInfo?.countryCode
+                ?: rootLeagueAbbrevBySlug[leagueSlug]?.take(4)?.uppercase(Locale.US)
+                ?: deriveCountryCode(leagueSlug)
+
+            parseScoreboardEvent(
+                event = event,
+                leagueSlug = leagueSlug,
+                leagueName = leagueName,
+                country = country,
+                countryCode = countryCode
+            )?.let { result.add(it) }
+        }
+        return result
+    }
+
+    private fun resolveLeagueSlug(event: JSONObject, comp: JSONObject?): String {
+        // 1. Direct league object
+        event.optJSONObject("league")?.optString("slug")?.takeIf { it.isNotBlank() }?.let { return it }
+        comp?.optJSONObject("league")?.optString("slug")?.takeIf { it.isNotBlank() }?.let { return it }
+
+        // 2. Links array (ESPN often embeds /soccer/league/_/name/<slug> or /soccer/table/_/league/<slug>)
+        val links = event.optJSONArray("links")
+        if (links != null) {
+            val leagueParamRegex = Regex("/league/([a-z0-9_.]+)")
+            val pathRegex = Regex("/soccer/([a-z0-9_.]+)/")
+            val excluded = setOf("match", "game", "report", "commentary", "boxscore", "stats", "team", "league", "table", "all", "scoreboard", "summary", "lineups", "fixtures", "standings")
+            for (i in 0 until links.length()) {
+                val href = links.optJSONObject(i)?.optString("href").orEmpty()
+                val fromParam = leagueParamRegex.find(href)?.groupValues?.getOrNull(1)
+                if (!fromParam.isNullOrBlank() && fromParam !in excluded) {
+                    return fromParam
+                }
+                val fromPath = pathRegex.find(href)?.groupValues?.getOrNull(1)
+                if (!fromPath.isNullOrBlank() && fromPath !in excluded) {
+                    return fromPath
+                }
+            }
+        }
+
+        // 3. Season slug (only accept if catalog match or dotted slug format)
+        val seasonSlug = event.optJSONObject("season")?.optString("slug").orEmpty()
+        if (seasonSlug.isNotBlank() && (LeagueCatalog.bySlug.containsKey(seasonSlug) || seasonSlug.contains('.'))) {
+            return seasonSlug
+        }
+
+        // 4. Midsize/slug on event
+        event.optString("leagueSlug").takeIf { it.isNotBlank() }?.let { return it }
+
+        // 5. Fallback to UID league marker if nothing else matches
+        val uid = event.optString("uid")
+        val uidLeague = Regex("~l:(\\d+)").find(uid)?.groupValues?.getOrNull(1)
+        if (!uidLeague.isNullOrBlank()) {
+            return "espn.l$uidLeague"
+        }
+
+        return ""
+    }
+
+    private fun deriveCountryCode(slug: String): String {
+        val prefix = slug.substringBefore('.').uppercase(Locale.US)
+        return when {
+            prefix.isBlank() || prefix == "ESPN" || prefix == "GLOBAL" -> "INT"
+            prefix.length in 2..4 -> prefix
+            else -> prefix.take(3)
+        }
+    }
+
+    private fun parseScoreboardEvent(
+        event: JSONObject,
+        leagueSlug: String,
+        leagueName: String,
+        country: String,
+        countryCode: String
+    ): MatchSummary? {
+        val eventId = event.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val comp = event.optJSONArray("competitions")?.optJSONObject(0) ?: return null
+        val competitors = comp.optJSONArray("competitors") ?: return null
+        if (competitors.length() < 2) return null
+
+        var homeObj: JSONObject? = null
+        var awayObj: JSONObject? = null
+        for (c in 0 until competitors.length()) {
+            val item = competitors.optJSONObject(c) ?: continue
+            if (item.optString("homeAway") == "home") homeObj = item
+            else awayObj = item
+        }
+        if (homeObj == null || awayObj == null) {
+            homeObj = competitors.optJSONObject(0)
+            awayObj = competitors.optJSONObject(1)
+        }
+        if (homeObj == null || awayObj == null) return null
+
+        val statusObj = event.optJSONObject("status") ?: comp.optJSONObject("status")
+        val statusType = statusObj?.optJSONObject("type")
+        val stateStr = statusType?.optString("state").orEmpty()
+        val state = when (stateStr) {
+            "in" -> MatchState.LIVE
+            "post" -> MatchState.POST
+            else -> MatchState.PRE
+        }
+        val displayClock = statusObj?.optString("displayClock").orEmpty()
+        val shortDetail = statusType?.optString("shortDetail").orEmpty()
+        val elapsedMinute = parseMinute(displayClock.ifBlank { shortDetail })
+        val isoDate = event.optString("date").ifBlank { comp.optString("date") }
+        val (timeDisp, dateDisp) = formatIsoDate(isoDate)
+
+        val statusLabel = when (state) {
+            MatchState.LIVE -> if (displayClock.isNotBlank()) displayClock else shortDetail.ifBlank { "LIVE" }
+            MatchState.POST -> when {
+                shortDetail.contains("PEN", ignoreCase = true) -> "PEN"
+                shortDetail.contains("AET", ignoreCase = true) -> "AET"
+                else -> "FT"
+            }
+            MatchState.PRE -> timeDisp
+        }
+
+        val venueObj = comp.optJSONObject("venue")
+        val venueName = venueObj?.optString("fullName").orEmpty()
+
+        return MatchSummary(
+            eventId = eventId,
+            leagueSlug = leagueSlug,
+            leagueName = leagueName,
+            leagueCountry = country,
+            leagueCountryCode = countryCode,
+            homeTeam = parseTeam(homeObj, state != MatchState.PRE),
+            awayTeam = parseTeam(awayObj, state != MatchState.PRE),
+            kickoffIso = isoDate,
+            kickoffTimeDisplay = timeDisp,
+            dateDisplay = dateDisp,
+            state = state,
+            statusLabel = statusLabel,
+            elapsedMinute = elapsedMinute,
+            venue = venueName
+        )
     }
 
     private fun parseTeam(obj: JSONObject, includeScore: Boolean): TeamInfo {

@@ -14,6 +14,7 @@ import com.example.data.model.MatchSummary
 import com.example.data.model.StandingRow
 import com.example.data.repository.FootballRepository
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -23,6 +24,13 @@ import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
+
+enum class MatchStatusFilter(val label: String) {
+    ALL("Semua"),
+    LIVE("LIVE"),
+    UPCOMING("Akan Main"),
+    FINISHED("Selesai")
+}
 
 data class DateOption(
     val offsetDays: Int,
@@ -35,7 +43,7 @@ fun buildDateOptions(): List<DateOption> {
     val apiFmt = SimpleDateFormat("yyyyMMdd", Locale.US)
     val dayFmt = SimpleDateFormat("EEE", Locale.forLanguageTag("id-ID"))
     val numFmt = SimpleDateFormat("d MMM", Locale.forLanguageTag("id-ID"))
-    return (-1..3).map { offset ->
+    return (-2..4).map { offset ->
         val cal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, offset) }
         val label = when (offset) {
             -1 -> "Kemarin"
@@ -54,7 +62,12 @@ fun buildDateOptions(): List<DateOption> {
 
 sealed interface MatchesUiState {
     data object Loading : MatchesUiState
-    data class Success(val matches: List<MatchSummary>) : MatchesUiState
+    data class Success(
+        val matches: List<MatchSummary>,
+        val isLoadingMore: Boolean = false,
+        val loadedLeagues: Int = 0,
+        val totalLeagues: Int = 0
+    ) : MatchesUiState
     data class Error(val message: String) : MatchesUiState
 }
 
@@ -63,14 +76,17 @@ class ScheduleViewModel(
 ) : ViewModel() {
     val dateOptions: List<DateOption> = buildDateOptions()
 
-    private val _selectedDate = MutableStateFlow(dateOptions[1]) // Hari Ini
+    private val _selectedDate = MutableStateFlow(dateOptions.first { it.offsetDays == 0 }) // Hari Ini
     val selectedDate: StateFlow<DateOption> = _selectedDate.asStateFlow()
 
     private val _selectedRegion = MutableStateFlow(LeagueRegion.ALL)
     val selectedRegion: StateFlow<LeagueRegion> = _selectedRegion.asStateFlow()
 
-    private val _liveOnly = MutableStateFlow(false)
-    val liveOnly: StateFlow<Boolean> = _liveOnly.asStateFlow()
+    private val _statusFilter = MutableStateFlow(MatchStatusFilter.ALL)
+    val statusFilter: StateFlow<MatchStatusFilter> = _statusFilter.asStateFlow()
+
+    private val _collapsedLeagues = MutableStateFlow<Set<String>>(emptySet())
+    val collapsedLeagues: StateFlow<Set<String>> = _collapsedLeagues.asStateFlow()
 
     private val _matchQuery = MutableStateFlow("")
     val matchQuery: StateFlow<String> = _matchQuery.asStateFlow()
@@ -81,6 +97,8 @@ class ScheduleViewModel(
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
+    private var loadMatchesJob: Job? = null
+
     init {
         loadMatches()
     }
@@ -88,16 +106,24 @@ class ScheduleViewModel(
     fun selectDate(option: DateOption) {
         if (_selectedDate.value.apiDate == option.apiDate) return
         _selectedDate.value = option
+        _collapsedLeagues.value = emptySet()
         loadMatches()
     }
 
     fun selectRegion(region: LeagueRegion) {
+        if (_selectedRegion.value == region) return
         _selectedRegion.value = region
+        _collapsedLeagues.value = emptySet()
         loadMatches()
     }
 
-    fun toggleLiveOnly() {
-        _liveOnly.value = !_liveOnly.value
+    fun selectStatusFilter(filter: MatchStatusFilter) {
+        _statusFilter.value = filter
+    }
+
+    fun toggleLeagueCollapse(leagueSlug: String) {
+        val current = _collapsedLeagues.value
+        _collapsedLeagues.value = if (leagueSlug in current) current - leagueSlug else current + leagueSlug
     }
 
     fun setMatchQuery(q: String) {
@@ -109,21 +135,35 @@ class ScheduleViewModel(
     }
 
     private fun loadMatches(isPullRefresh: Boolean = false) {
-        viewModelScope.launch {
+        loadMatchesJob?.cancel()
+        loadMatchesJob = viewModelScope.launch {
             if (isPullRefresh) _isRefreshing.value = true
             else _uiState.value = MatchesUiState.Loading
 
             try {
-                val targetSlugs = when (_selectedRegion.value) {
-                    LeagueRegion.ALL -> LeagueCatalog.featuredHomeSlugs
+                val region = _selectedRegion.value
+                val targetSlugs = when (region) {
+                    LeagueRegion.ALL -> LeagueCatalog.allLeagues.map { it.slug }
                     LeagueRegion.POPULAR -> LeagueCatalog.leaguesForRegion(LeagueRegion.POPULAR).map { it.slug }
-                    LeagueRegion.EUROPE -> LeagueCatalog.leaguesForRegion(LeagueRegion.EUROPE).take(22).map { it.slug }
+                    LeagueRegion.EUROPE -> LeagueCatalog.leaguesForRegion(LeagueRegion.EUROPE).map { it.slug }
                     LeagueRegion.ASIA_ID -> LeagueCatalog.leaguesForRegion(LeagueRegion.ASIA_ID).map { it.slug }
                     LeagueRegion.AMERICAS -> LeagueCatalog.leaguesForRegion(LeagueRegion.AMERICAS).map { it.slug }
                     LeagueRegion.WORLD -> LeagueCatalog.leaguesForRegion(LeagueRegion.WORLD).map { it.slug }
                 }
-                val list = repository.fetchMatchesForDate(_selectedDate.value.apiDate, targetSlugs)
-                _uiState.value = MatchesUiState.Success(list)
+                val includeGlobal = region == LeagueRegion.ALL
+                repository.streamMatchesForDate(
+                    dateYyyyMmDd = _selectedDate.value.apiDate,
+                    leagueSlugs = targetSlugs,
+                    includeGlobalCatchAll = includeGlobal
+                ).collect { update ->
+                    _uiState.value = MatchesUiState.Success(
+                        matches = update.matches,
+                        isLoadingMore = update.isLoadingMore,
+                        loadedLeagues = update.loadedLeagues,
+                        totalLeagues = update.totalLeagues
+                    )
+                    if (_isRefreshing.value) _isRefreshing.value = false
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -137,16 +177,42 @@ class ScheduleViewModel(
         }
     }
 
-    fun filterVisible(all: List<MatchSummary>, liveOnly: Boolean, query: String = ""): List<MatchSummary> {
-        val byLive = if (liveOnly) all.filter { it.state == MatchState.LIVE } else all
+    fun filterVisible(
+        all: List<MatchSummary>,
+        statusFilter: MatchStatusFilter,
+        query: String = ""
+    ): List<MatchSummary> {
+        val byStatus = when (statusFilter) {
+            MatchStatusFilter.ALL -> all
+            MatchStatusFilter.LIVE -> all.filter { it.state == MatchState.LIVE }
+            MatchStatusFilter.UPCOMING -> all.filter { it.state == MatchState.PRE }
+            MatchStatusFilter.FINISHED -> all.filter { it.state == MatchState.POST }
+        }
         val q = query.trim().lowercase(Locale.ROOT)
-        if (q.isEmpty()) return byLive
-        return byLive.filter {
+        if (q.isEmpty()) return byStatus
+        return byStatus.filter {
             it.homeTeam.name.lowercase(Locale.ROOT).contains(q) ||
                 it.awayTeam.name.lowercase(Locale.ROOT).contains(q) ||
                 it.leagueName.lowercase(Locale.ROOT).contains(q) ||
                 it.leagueCountry.lowercase(Locale.ROOT).contains(q)
         }
+    }
+
+    fun groupAndOrderLeagues(matches: List<MatchSummary>): List<Pair<String, List<MatchSummary>>> {
+        return matches.groupBy { it.leagueSlug }
+            .entries
+            .sortedWith(
+                compareByDescending<Map.Entry<String, List<MatchSummary>>> { entry ->
+                    entry.value.any { it.state == MatchState.LIVE }
+                }.thenByDescending { entry ->
+                    LeagueCatalog.bySlug[entry.key]?.isPopular == true
+                }.thenByDescending { entry ->
+                    entry.value.size
+                }.thenBy { entry ->
+                    entry.value.first().leagueName
+                }
+            )
+            .map { it.key to it.value }
     }
 }
 

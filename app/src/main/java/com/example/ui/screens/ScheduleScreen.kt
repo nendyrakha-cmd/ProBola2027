@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
@@ -72,7 +75,9 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.PitchObsidian
 import com.example.ui.theme.StadiumLime
 import com.example.ui.theme.TurfEmerald
+import androidx.compose.runtime.LaunchedEffect
 import com.example.ui.viewmodel.DateOption
+import com.example.ui.viewmodel.MatchStatusFilter
 import com.example.ui.viewmodel.MatchesUiState
 import com.example.ui.viewmodel.ScheduleViewModel
 
@@ -89,17 +94,29 @@ fun ScheduleScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val selectedDate by viewModel.selectedDate.collectAsStateWithLifecycle()
     val selectedRegion by viewModel.selectedRegion.collectAsStateWithLifecycle()
-    val liveOnly by viewModel.liveOnly.collectAsStateWithLifecycle()
+    val statusFilter by viewModel.statusFilter.collectAsStateWithLifecycle()
+    val collapsedLeagues by viewModel.collapsedLeagues.collectAsStateWithLifecycle()
     val matchQuery by viewModel.matchQuery.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     var showSearch by remember { mutableStateOf(false) }
 
-    val allMatches = (uiState as? MatchesUiState.Success)?.matches.orEmpty()
+    val successState = uiState as? MatchesUiState.Success
+    val allMatches = successState?.matches.orEmpty()
+    val isLoadingMore = successState?.isLoadingMore == true
+    val loadedLeagues = successState?.loadedLeagues ?: 0
+    val totalLeagues = successState?.totalLeagues ?: 0
+
     val liveCount = remember(allMatches) { allMatches.count { it.state == MatchState.LIVE } }
-    val visibleMatches = remember(allMatches, liveOnly, matchQuery) {
-        viewModel.filterVisible(allMatches, liveOnly, matchQuery)
+    val upcomingCount = remember(allMatches) { allMatches.count { it.state == MatchState.PRE } }
+    val finishedCount = remember(allMatches) { allMatches.count { it.state == MatchState.POST } }
+
+    val visibleMatches = remember(allMatches, statusFilter, matchQuery) {
+        viewModel.filterVisible(allMatches, statusFilter, matchQuery)
     }
-    val grouped = remember(visibleMatches) { visibleMatches.groupBy { it.leagueSlug } }
+    val orderedGroups = remember(visibleMatches) {
+        viewModel.groupAndOrderLeagues(visibleMatches)
+    }
+    val leagueCount = remember(orderedGroups) { orderedGroups.size }
 
     LazyColumn(
         modifier = modifier
@@ -164,40 +181,25 @@ fun ScheduleScreen(
             )
         }
 
-        // Region Filter Chips + LIVE Toggle
+        // AiScore-style Status Tabs Strip (Semua / LIVE / Akan Main / Selesai)
+        item(key = "status_tabs") {
+            StatusFilterTabsRow(
+                selected = statusFilter,
+                totalCount = allMatches.size,
+                liveCount = liveCount,
+                upcomingCount = upcomingCount,
+                finishedCount = finishedCount,
+                onSelect = { viewModel.selectStatusFilter(it) }
+            )
+        }
+
+        // Region Filter Chips
         item(key = "filters") {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                item(key = "live_toggle") {
-                    FilterChip(
-                        selected = liveOnly,
-                        onClick = { viewModel.toggleLiveOnly() },
-                        modifier = Modifier.testTag("filter_live_chip"),
-                        label = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                LivePulseDot()
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = if (liveCount > 0) "LIVE ($liveCount)" else "LIVE",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = CrimsonLive.copy(alpha = 0.2f),
-                            selectedLabelColor = CrimsonLive
-                        ),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
-                            selected = liveOnly,
-                            selectedBorderColor = CrimsonLive.copy(alpha = 0.7f),
-                            borderColor = MaterialTheme.colorScheme.outlineVariant
-                        )
-                    )
-                }
                 items(LeagueRegion.entries, key = { it.name }) { region ->
                     val selected = selectedRegion == region
                     FilterChip(
@@ -259,18 +261,65 @@ fun ScheduleScreen(
             }
 
             is MatchesUiState.Success -> {
+                if (isLoadingMore) {
+                    item(key = "loading_more_banner") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .testTag("loading_more_leagues_banner"),
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(0.75.dp, TurfEmerald.copy(alpha = 0.3f))
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(
+                                    color = TurfEmerald,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Memuat liga lainnya… ($loadedLeagues/$totalLeagues)",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+
                 if (visibleMatches.isEmpty()) {
                     item(key = "empty") {
+                        val isFiltered = statusFilter != MatchStatusFilter.ALL || matchQuery.isNotBlank()
+                        val emptyTitle = when {
+                            isLoadingMore -> "Mencari Laga dari $totalLeagues Liga…"
+                            statusFilter == MatchStatusFilter.LIVE -> "Tidak Ada Laga LIVE Saat Ini"
+                            statusFilter == MatchStatusFilter.UPCOMING -> "Belum Ada Laga Akan Main"
+                            statusFilter == MatchStatusFilter.FINISHED -> "Belum Ada Laga Selesai"
+                            matchQuery.isNotBlank() -> "Tidak Ada Laga Cocok"
+                            else -> "Belum Ada Laga di Tanggal Ini"
+                        }
+                        val emptySubtitle = when {
+                            isLoadingMore -> "Sebentar ya, kami sedang memindai seluruh liga dunia secara paralel."
+                            statusFilter == MatchStatusFilter.LIVE -> "Pindah ke tab Semua atau Akan Main untuk melihat seluruh jadwal hari ini."
+                            isFiltered -> "Hapus filter status atau kata kunci pencarian untuk menampilkan semua laga."
+                            else -> "Geser tanggal 7 hari di atas atau jelajahi 90+ liga dunia di tab Liga."
+                        }
                         EmptyMatchesCard(
-                            title = if (liveOnly) "Tidak Ada Laga LIVE Saat Ini" else "Belum Ada Laga di Tanggal Ini",
-                            subtitle = if (liveOnly) {
-                                "Matikan filter LIVE untuk melihat semua jadwal yang bisa diprediksi hari ini."
-                            } else {
-                                "Geser tanggal ke atas/bawah atau jelajahi 90+ liga dunia di tab Liga."
-                            },
-                            actionLabel = if (liveOnly) "Tampilkan Semua Laga" else "Jelajahi Semua Liga",
+                            title = emptyTitle,
+                            subtitle = emptySubtitle,
+                            actionLabel = if (isFiltered) "Tampilkan Semua Laga" else "Jelajahi Semua Liga",
                             onAction = {
-                                if (liveOnly) viewModel.toggleLiveOnly() else onExploreLeagues()
+                                if (isFiltered) {
+                                    viewModel.selectStatusFilter(MatchStatusFilter.ALL)
+                                    viewModel.setMatchQuery("")
+                                } else {
+                                    onExploreLeagues()
+                                }
                             }
                         )
                     }
@@ -297,7 +346,7 @@ fun ScheduleScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Ketuk langsung pertandingan mana saja untuk 14 rekomendasi pilihan, xG, O/U, Handicap, Medis, Kartu, Corner & Kombo.",
+                                    text = "$leagueCount liga aktif · Ketuk laga untuk 14 rekomendasi pilihan, xG, O/U, Handicap, Medis, Kartu & Corner.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -305,22 +354,30 @@ fun ScheduleScreen(
                         }
                     }
 
-                    grouped.forEach { (leagueSlug, leagueMatches) ->
+                    orderedGroups.forEach { (leagueSlug, leagueMatches) ->
                         val first = leagueMatches.first()
+                        val isCollapsed = leagueSlug in collapsedLeagues
+                        val hasLiveInLeague = leagueMatches.any { it.state == MatchState.LIVE }
                         item(key = "hdr_$leagueSlug") {
                             LeagueGroupHeader(
+                                leagueSlug = leagueSlug,
                                 countryCode = first.leagueCountryCode,
                                 leagueName = first.leagueName,
                                 matchCount = leagueMatches.size,
-                                onClick = { onLeagueClick(leagueSlug) }
+                                hasLive = hasLiveInLeague,
+                                isCollapsed = isCollapsed,
+                                onToggleCollapse = { viewModel.toggleLeagueCollapse(leagueSlug) },
+                                onOpenLeague = { onLeagueClick(leagueSlug) }
                             )
                         }
-                        items(leagueMatches, key = { it.eventId }) { match ->
-                            Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                MatchCard(
-                                    match = match,
-                                    onClick = { onMatchClick(match) }
-                                )
+                        if (!isCollapsed) {
+                            items(leagueMatches, key = { it.eventId }) { match ->
+                                Box(modifier = Modifier.padding(horizontal = 16.dp)) {
+                                    MatchCard(
+                                        match = match,
+                                        onClick = { onMatchClick(match) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -504,12 +561,86 @@ private fun HeroStatBadge(
 }
 
 @Composable
+private fun StatusFilterTabsRow(
+    selected: MatchStatusFilter,
+    totalCount: Int,
+    liveCount: Int,
+    upcomingCount: Int,
+    finishedCount: Int,
+    onSelect: (MatchStatusFilter) -> Unit
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items(MatchStatusFilter.entries, key = { it.name }) { filter ->
+            val isSelected = selected == filter
+            val count = when (filter) {
+                MatchStatusFilter.ALL -> totalCount
+                MatchStatusFilter.LIVE -> liveCount
+                MatchStatusFilter.UPCOMING -> upcomingCount
+                MatchStatusFilter.FINISHED -> finishedCount
+            }
+            val accent = if (filter == MatchStatusFilter.LIVE) CrimsonLive else TurfEmerald
+            Surface(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(12.dp))
+                    .testTag("status_tab_${filter.name}")
+                    .clickable { onSelect(filter) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isSelected) accent.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    width = 0.85.dp,
+                    color = if (isSelected) accent.copy(alpha = 0.75f) else MaterialTheme.colorScheme.outlineVariant
+                )
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (filter == MatchStatusFilter.LIVE) {
+                        LivePulseDot()
+                    }
+                    Text(
+                        text = filter.label,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                    )
+                    Text(
+                        text = count.toString(),
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFamily,
+                            fontWeight = FontWeight.Bold,
+                            color = if (isSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun DateSelectorRow(
     options: List<DateOption>,
     selected: DateOption,
     onSelect: (DateOption) -> Unit
 ) {
+    val listState = rememberLazyListState()
+    LaunchedEffect(Unit) {
+        val todayIndex = options.indexOfFirst { it.offsetDays == 0 }
+        if (todayIndex > 0) {
+            listState.scrollToItem((todayIndex - 1).coerceAtLeast(0))
+        }
+    }
+
     LazyRow(
+        state = listState,
         contentPadding = PaddingValues(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -552,58 +683,85 @@ private fun DateSelectorRow(
 
 @Composable
 private fun LeagueGroupHeader(
+    leagueSlug: String,
     countryCode: String,
     leagueName: String,
     matchCount: Int,
-    onClick: () -> Unit
+    hasLive: Boolean,
+    isCollapsed: Boolean,
+    onToggleCollapse: () -> Unit,
+    onOpenLeague: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .minimumInteractiveComponentSize()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(onClick = onOpenLeague)
+                .padding(vertical = 6.dp, horizontal = 2.dp)
+                .testTag("league_header_$leagueSlug")
         ) {
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = if (hasLive) CrimsonLive.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(6.dp)
             ) {
                 Text(
                     text = countryCode,
                     style = MaterialTheme.typography.labelSmall.copy(
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = if (hasLive) CrimsonLive else MaterialTheme.colorScheme.onPrimaryContainer,
                         fontWeight = FontWeight.Bold
                     ),
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
+            if (hasLive) {
+                LivePulseDot()
+                Spacer(modifier = Modifier.width(6.dp))
+            }
             Text(
                 text = leagueName,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = "Buka klasemen liga",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 text = "$matchCount laga",
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = JetBrainsMonoFamily
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = "Buka klasemen liga",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
-            )
+            IconButton(
+                onClick = onToggleCollapse,
+                modifier = Modifier.testTag("league_collapse_$leagueSlug")
+            ) {
+                Icon(
+                    imageVector = if (isCollapsed) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess,
+                    contentDescription = if (isCollapsed) "Tampilkan laga" else "Sembunyikan laga",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
         }
     }
 }

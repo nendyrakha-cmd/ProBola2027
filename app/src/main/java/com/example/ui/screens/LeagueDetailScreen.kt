@@ -102,7 +102,7 @@ fun LeagueDetailScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${leagueInfo.country} • Jadwal & Klasemen Real-Time",
+                        text = "${leagueInfo.country} • Jadwal 7 Hari & Klasemen",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -162,6 +162,14 @@ fun LeagueDetailScreen(
                             contentPadding = PaddingValues(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
+                            item(key = "fixtures_summary") {
+                                Text(
+                                    text = "${s.fixtures.size} pertandingan pekan ini (H-2 s/d H+5)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(bottom = 2.dp)
+                                )
+                            }
                             items(s.fixtures, key = { it.eventId }) { match ->
                                 MatchCard(match = match, onClick = { onMatchClick(match) })
                             }

@@ -13,7 +13,8 @@ interface EspnApiService {
     @GET("apis/site/v2/sports/soccer/{league}/scoreboard")
     suspend fun getScoreboard(
         @Path("league") leagueSlug: String,
-        @Query("dates") dateYyyyMmDd: String? = null
+        @Query("dates") dateYyyyMmDd: String? = null,
+        @Query("limit") limit: Int? = null
     ): ResponseBody
 
     @GET("apis/site/v2/sports/soccer/{league}/summary")
