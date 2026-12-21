@@ -72,6 +72,9 @@ class ScheduleViewModel(
     private val _liveOnly = MutableStateFlow(false)
     val liveOnly: StateFlow<Boolean> = _liveOnly.asStateFlow()
 
+    private val _matchQuery = MutableStateFlow("")
+    val matchQuery: StateFlow<String> = _matchQuery.asStateFlow()
+
     private val _uiState = MutableStateFlow<MatchesUiState>(MatchesUiState.Loading)
     val uiState: StateFlow<MatchesUiState> = _uiState.asStateFlow()
 
@@ -97,6 +100,10 @@ class ScheduleViewModel(
         _liveOnly.value = !_liveOnly.value
     }
 
+    fun setMatchQuery(q: String) {
+        _matchQuery.value = q
+    }
+
     fun refresh() {
         loadMatches(isPullRefresh = true)
     }
@@ -110,7 +117,7 @@ class ScheduleViewModel(
                 val targetSlugs = when (_selectedRegion.value) {
                     LeagueRegion.ALL -> LeagueCatalog.featuredHomeSlugs
                     LeagueRegion.POPULAR -> LeagueCatalog.leaguesForRegion(LeagueRegion.POPULAR).map { it.slug }
-                    LeagueRegion.EUROPE -> LeagueCatalog.leaguesForRegion(LeagueRegion.EUROPE).take(16).map { it.slug }
+                    LeagueRegion.EUROPE -> LeagueCatalog.leaguesForRegion(LeagueRegion.EUROPE).take(22).map { it.slug }
                     LeagueRegion.ASIA_ID -> LeagueCatalog.leaguesForRegion(LeagueRegion.ASIA_ID).map { it.slug }
                     LeagueRegion.AMERICAS -> LeagueCatalog.leaguesForRegion(LeagueRegion.AMERICAS).map { it.slug }
                     LeagueRegion.WORLD -> LeagueCatalog.leaguesForRegion(LeagueRegion.WORLD).map { it.slug }
@@ -130,8 +137,17 @@ class ScheduleViewModel(
         }
     }
 
-    fun filterVisible(all: List<MatchSummary>, liveOnly: Boolean): List<MatchSummary> =
-        if (liveOnly) all.filter { it.state == MatchState.LIVE } else all
+    fun filterVisible(all: List<MatchSummary>, liveOnly: Boolean, query: String = ""): List<MatchSummary> {
+        val byLive = if (liveOnly) all.filter { it.state == MatchState.LIVE } else all
+        val q = query.trim().lowercase(Locale.ROOT)
+        if (q.isEmpty()) return byLive
+        return byLive.filter {
+            it.homeTeam.name.lowercase(Locale.ROOT).contains(q) ||
+                it.awayTeam.name.lowercase(Locale.ROOT).contains(q) ||
+                it.leagueName.lowercase(Locale.ROOT).contains(q) ||
+                it.leagueCountry.lowercase(Locale.ROOT).contains(q)
+        }
+    }
 }
 
 sealed interface LeagueDetailUiState {

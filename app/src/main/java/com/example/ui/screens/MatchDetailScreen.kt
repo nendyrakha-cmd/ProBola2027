@@ -436,12 +436,14 @@ private fun PredictionTabContent(detail: MatchDetail) {
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        item { TopRecommendationsCard(picks = pred.topPicks) }
         item { XgPredictionCard(homeName = home, awayName = away, xg = pred.xg) }
         item { OverUnderPredictionCard(ou = pred.overUnder) }
         item { HandicapPredictionCard(homeName = home, awayName = away, handicap = pred.handicap) }
         item { MedicalPredictionCard(medical = pred.medical) }
         item { CardsPredictionCard(cards = pred.cards) }
         item { CornerPredictionCard(corners = pred.corners) }
+        item { SpecialMarketsCard(homeName = home, awayName = away, specials = pred.specials) }
         item { AiInsightCard(insight = detail.aiInsight) }
         item {
             Text(

@@ -14,7 +14,10 @@ import com.example.data.model.MatchSummary
 import com.example.data.model.MedicalEntryPrediction
 import com.example.data.model.OverUnderLine
 import com.example.data.model.OverUnderPrediction
+import com.example.data.model.PickRiskTier
 import com.example.data.model.PlayerStat
+import com.example.data.model.RecommendedPick
+import com.example.data.model.SpecialMarketsPrediction
 import com.example.data.model.StandingRow
 import com.example.data.model.TeamMatchStats
 import com.example.data.model.XgPrediction
@@ -129,6 +132,11 @@ object PredictionEngine {
         var draw = 0.0
         var awayWin = 0.0
         var btts = 0.0
+        var csHome = 0.0
+        var csAway = 0.0
+        var goals01 = 0.0
+        var goals23 = 0.0
+        var goals4p = 0.0
         val scoreList = mutableListOf<ExactScoreProb>()
 
         if (summary.state == MatchState.POST) {
@@ -141,6 +149,13 @@ object PredictionEngine {
                 else -> awayWin = 1.0
             }
             btts = if (hs > 0 && ascore > 0) 1.0 else 0.0
+            csHome = if (ascore == 0) 1.0 else 0.0
+            csAway = if (hs == 0) 1.0 else 0.0
+            when {
+                hs + ascore <= 1 -> goals01 = 1.0
+                hs + ascore <= 3 -> goals23 = 1.0
+                else -> goals4p = 1.0
+            }
             scoreList.add(ExactScoreProb("$currentHomeGoals - $currentAwayGoals", 100.0))
         } else {
             var sum = 0.0
@@ -166,6 +181,13 @@ object PredictionEngine {
                         else -> awayWin += p
                     }
                     if (h > 0 && a > 0) btts += p
+                    if (a == 0) csHome += p
+                    if (h == 0) csAway += p
+                    when {
+                        h + a <= 1 -> goals01 += p
+                        h + a <= 3 -> goals23 += p
+                        else -> goals4p += p
+                    }
                     scoreList.add(ExactScoreProb("$h - $a", round1(p * 100.0)))
                 }
             }
@@ -194,12 +216,13 @@ object PredictionEngine {
             val overPct = round1(over * 100.0)
             OverUnderLine(line = line, overPct = overPct, underPct = round1(100.0 - overPct))
         }
-        val line25 = ouLines.firstOrNull { it.line == 2.5 } ?: ouLines[2]
-        val recOuLine = if (finalHomeXg + finalAwayXg >= 2.65) 2.5 else if (finalHomeXg + finalAwayXg <= 1.85) 2.5 else 2.5
-        val recOuPick = if (line25.overPct >= 50.0) "Over $recOuLine" else "Under $recOuLine"
+        val line15 = ouLines.first { it.line == 1.5 }
+        val line25 = ouLines.first { it.line == 2.5 }
+        val line35 = ouLines.first { it.line == 3.5 }
+        val recOuPick = if (line25.overPct >= 50.0) "Over 2.5" else "Under 2.5"
         val recOuConf = maxOf(line25.overPct, line25.underPct)
         val overUnderPrediction = OverUnderPrediction(
-            recommendedLine = recOuLine,
+            recommendedLine = 2.5,
             recommendedPick = recOuPick,
             confidencePct = recOuConf,
             lines = ouLines
@@ -217,7 +240,6 @@ object PredictionEngine {
                 awayWinPct = round1(aw * 100.0)
             )
         }
-        // Choose most balanced / highest-value Asian handicap line closest to expected goal diff
         val xgDiff = finalHomeXg - finalAwayXg
         val bestAhLine = asianLines.minByOrNull { abs((it.homeLineLabel.toDoubleOrNull() ?: 0.0) + xgDiff) }
             ?: asianLines[5]
@@ -228,6 +250,19 @@ object PredictionEngine {
             "${summary.awayTeam.shortName} (${bestAhLine.awayLineLabel})"
         }
         val recAhConf = maxOf(bestAhLine.homeWinPct, bestAhLine.awayWinPct)
+
+        // Safe Asian Handicap (+0.5 or +1.0 for underdog, 0.0 for favorite)
+        val safeAhPickLabel: String
+        val safeAhProb: Double
+        if (xgDiff >= 0) {
+            val line0 = asianLines.firstOrNull { it.homeLineLabel == "0.0" } ?: bestAhLine
+            safeAhPickLabel = "${summary.homeTeam.shortName} (0.0 DNB)"
+            safeAhProb = round1(line0.homeWinPct + line0.pushPct)
+        } else {
+            val line05 = asianLines.firstOrNull { it.homeLineLabel == "-0.5" } ?: bestAhLine
+            safeAhPickLabel = "${summary.awayTeam.shortName} (+0.5)"
+            safeAhProb = line05.awayWinPct
+        }
 
         // European Handicap (3-way integer handicap)
         val euroInt = when {
@@ -280,7 +315,7 @@ object PredictionEngine {
         val baseHomeYellow = (league.avgYellowPerGame * 0.48)
         val baseAwayYellow = (league.avgYellowPerGame * 0.52)
         val closenessFactor = when {
-            abs(xgDiff) < 0.45 -> 1.16 // tight match = more tactical fouls
+            abs(xgDiff) < 0.45 -> 1.16
             abs(xgDiff) < 0.90 -> 1.05
             else -> 0.96
         }
@@ -323,16 +358,20 @@ object PredictionEngine {
             else -> "Disiplin Baik"
         }
         val cardRec = if (cOver45 >= 52.0) "Over 4.5 Kartu" else if (cOver35 >= 58.0) "Over 3.5 Kartu" else "Under 4.5 Kartu"
+        val cardRecPct = when (cardRec) {
+            "Over 4.5 Kartu" -> cOver45
+            "Over 3.5 Kartu" -> cOver35
+            else -> round1(100.0 - cOver45)
+        }
         val riskPlayers = allPlayers
             .sortedByDescending { it.yellowCards * 4 + it.redCards * 10 + it.foulsCommitted * 2 + if (it.positionAbbr.contains("D") || it.positionAbbr.contains("M")) 1 else 0 }
             .take(4)
             .map { p ->
-                val tag = if (p.yellowCards > 0 || p.foulsCommitted > 0) {
+                if (p.yellowCards > 0 || p.foulsCommitted > 0) {
                     "${p.name} (${p.yellowCards}K, ${p.foulsCommitted}P)"
                 } else {
                     "${p.name} (${p.positionAbbr})"
                 }
-                tag
             }
 
         val cardsPrediction = CardsPrediction(
@@ -349,7 +388,7 @@ object PredictionEngine {
             riskPlayers = riskPlayers
         )
 
-        // 4. Medical Team Entering Pitch (Tim Medis Masuk Lapangan)
+        // 4. Medical Team Entering Pitch
         val foulIntensity = if (summary.state == MatchState.LIVE && elapsedFrac > 0.12 && liveFoulsTotal > 0) {
             (liveFoulsTotal / elapsedFrac) / 23.0
         } else {
@@ -420,6 +459,11 @@ object PredictionEngine {
             c95 >= 52.0 -> "Over 9.5 Corner"
             else -> "Under 9.5 Corner"
         }
+        val cornerRecPct = when (cornerRec) {
+            "Over 10.5 Corner" -> c105
+            "Over 9.5 Corner" -> c95
+            else -> round1(100.0 - c95)
+        }
         val cornerPrediction = CornerPrediction(
             homeExpectedCorners = round1(expCornH),
             awayExpectedCorners = round1(expCornA),
@@ -430,6 +474,205 @@ object PredictionEngine {
             over115Pct = c115,
             recommendedPick = cornerRec
         )
+
+        // Special Markets (Double Chance, DNB, Clean Sheet, HT Goals, Goal Bands, Combos)
+        val dc1X = round1((homeWin + draw) * 100.0)
+        val dcX2 = round1((draw + awayWin) * 100.0)
+        val dc12 = round1((homeWin + awayWin) * 100.0)
+        val nonDraw = (homeWin + awayWin).coerceAtLeast(0.01)
+        val dnbHome = round1((homeWin / nonDraw) * 100.0)
+        val dnbAway = round1((awayWin / nonDraw) * 100.0)
+        val htLambda = (finalHomeXg + finalAwayXg) * 0.44
+        val htOver05 = round1(poissonOver(htLambda, 0.5) * 100.0)
+        val htOver15 = round1(poissonOver(htLambda, 1.5) * 100.0)
+
+        val mostCornersTeam = when {
+            expCornH - expCornA >= 0.4 -> summary.homeTeam.shortName
+            expCornA - expCornH >= 0.4 -> summary.awayTeam.shortName
+            else -> "Seimbang"
+        }
+        val mostCardsTeam = when {
+            expectedHomeY - expectedAwayY >= 0.25 -> summary.homeTeam.shortName
+            expectedAwayY - expectedHomeY >= 0.25 -> summary.awayTeam.shortName
+            else -> "Seimbang"
+        }
+
+        // Smart Combo Pick
+        var combo1XOver15 = 0.0
+        var comboX2Over15 = 0.0
+        var comboBttsOver25 = 0.0
+        for (h in 0..maxG) {
+            for (a in 0..maxG) {
+                val p = matrix[h][a]
+                if (h >= a && h + a >= 2) combo1XOver15 += p
+                if (a >= h && h + a >= 2) comboX2Over15 += p
+                if (h > 0 && a > 0 && h + a >= 3) comboBttsOver25 += p
+            }
+        }
+        val comboCandidates = listOf(
+            "${summary.homeTeam.shortName}/Seri + Over 1.5" to round1(combo1XOver15 * 100.0),
+            "${summary.awayTeam.shortName}/Seri + Over 1.5" to round1(comboX2Over15 * 100.0),
+            "BTTS Ya + Over 2.5" to round1(comboBttsOver25 * 100.0)
+        ).maxByOrNull { it.second } ?: ("BTTS Ya + Over 2.5" to round1(comboBttsOver25 * 100.0))
+
+        val specials = SpecialMarketsPrediction(
+            doubleChance1X = dc1X,
+            doubleChanceX2 = dcX2,
+            doubleChance12 = dc12,
+            dnbHomePct = dnbHome,
+            dnbAwayPct = dnbAway,
+            cleanSheetHomePct = round1(csHome * 100.0),
+            cleanSheetAwayPct = round1(csAway * 100.0),
+            firstHalfOver05Pct = htOver05,
+            firstHalfOver15Pct = htOver15,
+            goals0to1Pct = round1(goals01 * 100.0),
+            goals2to3Pct = round1(goals23 * 100.0),
+            goals4PlusPct = round1(goals4p * 100.0),
+            mostCornersTeam = mostCornersTeam,
+            mostCardsTeam = mostCardsTeam,
+            comboPickLabel = comboCandidates.first,
+            comboPickPct = comboCandidates.second
+        )
+
+        // Expanded Top Recommended Picks (12 ranked recommendations across ALL markets!)
+        val best1x2Label: String
+        val best1x2Pct: Double
+        when {
+            xgPrediction.homeWinPct >= xgPrediction.awayWinPct && xgPrediction.homeWinPct >= xgPrediction.drawPct -> {
+                best1x2Label = "${summary.homeTeam.shortName} Menang"
+                best1x2Pct = xgPrediction.homeWinPct
+            }
+            xgPrediction.awayWinPct >= xgPrediction.homeWinPct && xgPrediction.awayWinPct >= xgPrediction.drawPct -> {
+                best1x2Label = "${summary.awayTeam.shortName} Menang"
+                best1x2Pct = xgPrediction.awayWinPct
+            }
+            else -> {
+                best1x2Label = "Seri (Draw)"
+                best1x2Pct = xgPrediction.drawPct
+            }
+        }
+        val bestDcLabel = if (dc1X >= dcX2) "1X (${summary.homeTeam.shortName}/Seri)" else "X2 (${summary.awayTeam.shortName}/Seri)"
+        val bestDcPct = maxOf(dc1X, dcX2)
+        val bttsPickLabel = if (xgPrediction.bttsYesPct >= 50.0) "BTTS Ya" else "BTTS Tidak"
+        val bttsPickPct = maxOf(xgPrediction.bttsYesPct, round1(100.0 - xgPrediction.bttsYesPct))
+        val altOuLabel = if (line15.overPct >= 72.0) "Over 1.5 Gol" else "Under 3.5 Gol"
+        val altOuPct = if (line15.overPct >= 72.0) line15.overPct else line35.underPct
+        val topScore = xgPrediction.topScores.firstOrNull()
+
+        val topPicks = listOf(
+            RecommendedPick(
+                id = "dc",
+                category = "Peluang Ganda",
+                pickLabel = bestDcLabel,
+                confidencePct = bestDcPct,
+                riskTier = tierFor(bestDcPct),
+                rationale = "Melindungi dua hasil sekaligus berdasarkan proyeksi xG ${xgPrediction.homeXg} - ${xgPrediction.awayXg}"
+            ),
+            RecommendedPick(
+                id = "ou_safe",
+                category = "Gol Alternatif",
+                pickLabel = altOuLabel,
+                confidencePct = altOuPct,
+                riskTier = tierFor(altOuPct),
+                rationale = "Pilihan lebih aman dengan total ekspektasi ${xgPrediction.totalXg} gol"
+            ),
+            RecommendedPick(
+                id = "med",
+                category = "Tim Medis",
+                pickLabel = "Tim Medis ≥1x Masuk",
+                confidencePct = probMed1,
+                riskTier = tierFor(probMed1),
+                rationale = "Estimasi ${medicalPrediction.expectedEntries}x masuk (risiko ${medicalPrediction.riskLevel})"
+            ),
+            RecommendedPick(
+                id = "ht_ou",
+                category = "Babak 1",
+                pickLabel = "Babak 1 Over 0.5 Gol",
+                confidencePct = htOver05,
+                riskTier = tierFor(htOver05),
+                rationale = "Laju gol babak pertama diproyeksikan ${round2(htLambda)} gol"
+            ),
+            RecommendedPick(
+                id = "dnb",
+                category = "Draw No Bet",
+                pickLabel = if (dnbHome >= dnbAway) "DNB ${summary.homeTeam.shortName}" else "DNB ${summary.awayTeam.shortName}",
+                confidencePct = maxOf(dnbHome, dnbAway),
+                riskTier = tierFor(maxOf(dnbHome, dnbAway)),
+                rationale = "Jika berakhir seri, taruhan dikembalikan (tanpa risiko seri)"
+            ),
+            RecommendedPick(
+                id = "ou_main",
+                category = "Over / Under",
+                pickLabel = recOuPick,
+                confidencePct = recOuConf,
+                riskTier = tierFor(recOuConf),
+                rationale = "Garis utama 2.5 gol selaras dengan tren H2H dan rata-rata liga"
+            ),
+            RecommendedPick(
+                id = "ah_safe",
+                category = "Handicap Aman",
+                pickLabel = safeAhPickLabel,
+                confidencePct = safeAhProb,
+                riskTier = tierFor(safeAhProb),
+                rationale = "Proteksi handicap Asia pada tim unggulan/underdog"
+            ),
+            RecommendedPick(
+                id = "ah_main",
+                category = "Handicap Asia",
+                pickLabel = recAhPick,
+                confidencePct = recAhConf,
+                riskTier = tierFor(recAhConf),
+                rationale = "Garis paling seimbang terhadap selisih xG (${round2(xgDiff)})"
+            ),
+            RecommendedPick(
+                id = "cards",
+                category = "Kartu",
+                pickLabel = cardRec,
+                confidencePct = cardRecPct,
+                riskTier = tierFor(cardRecPct),
+                rationale = "Proyeksi ${cardsPrediction.totalExpectedYellow} kartu kuning • merah ${cardsPrediction.redCardProbPct}%"
+            ),
+            RecommendedPick(
+                id = "corners",
+                category = "Corner",
+                pickLabel = cornerRec,
+                confidencePct = cornerRecPct,
+                riskTier = tierFor(cornerRecPct),
+                rationale = "Estimasi ${cornerPrediction.totalExpectedCorners} corner (${cornerPrediction.homeExpectedCorners} - ${cornerPrediction.awayExpectedCorners})"
+            ),
+            RecommendedPick(
+                id = "btts",
+                category = "BTTS",
+                pickLabel = bttsPickLabel,
+                confidencePct = bttsPickPct,
+                riskTier = tierFor(bttsPickPct),
+                rationale = "Berdasarkan kekuatan serang dan clean sheet kedua tim"
+            ),
+            RecommendedPick(
+                id = "combo",
+                category = "Kombo Cerdas",
+                pickLabel = comboCandidates.first,
+                confidencePct = comboCandidates.second,
+                riskTier = tierFor(comboCandidates.second),
+                rationale = "Gabungan hasil pertandingan dan jumlah gol dalam 1 pilihan"
+            ),
+            RecommendedPick(
+                id = "1x2",
+                category = "Hasil 1X2",
+                pickLabel = best1x2Label,
+                confidencePct = best1x2Pct,
+                riskTier = tierFor(best1x2Pct),
+                rationale = "Prediksi pemenang utama waktu normal 90 menit"
+            ),
+            RecommendedPick(
+                id = "score",
+                category = "Skor Tepat",
+                pickLabel = "Skor ${topScore?.score ?: "1 - 1"}",
+                confidencePct = topScore?.probabilityPct ?: 12.0,
+                riskTier = PickRiskTier.AGRESIF,
+                rationale = "Skor tunggal dengan probabilitas Poisson tertinggi"
+            )
+        ).sortedByDescending { it.confidencePct }
 
         val sources = buildList {
             if (homeStats.hasLiveBoxscore) add("Statistik Live")
@@ -446,12 +689,19 @@ object PredictionEngine {
             medical = medicalPrediction,
             cards = cardsPrediction,
             corners = cornerPrediction,
+            specials = specials,
+            topPicks = topPicks,
             dataSourceSummary = sources
         )
     }
 
+    private fun tierFor(pct: Double): PickRiskTier = when {
+        pct >= 68.0 -> PickRiskTier.AMAN
+        pct >= 52.0 -> PickRiskTier.MENENGAH
+        else -> PickRiskTier.AGRESIF
+    }
+
     private fun evaluateAsianHandicap(matrix: Array<DoubleArray>, line: Double): Triple<Double, Double, Double> {
-        // Split quarter lines into average of two adjacent half/full lines
         val remainder = abs(line * 4.0) % 2.0
         if (abs(remainder - 1.0) < 0.01) {
             val l1 = line - 0.25

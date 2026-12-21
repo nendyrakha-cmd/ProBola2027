@@ -32,7 +32,7 @@ class PredictionEngineTest {
         )
 
     @Test
-    fun preMatchPrediction_producesAllSixMarketsWithoutNaN() {
+    fun preMatchPrediction_producesAllSixMarketsAndExpandedPicks() {
         val pred = PredictionEngine.computePrediction(
             summary = sampleSummary(MatchState.PRE),
             homeStats = TeamMatchStats(goalsForAvg = 2.1, goalsAgainstAvg = 0.9, foulsAvg = 10.5, recentMatchesCount = 5),
@@ -56,6 +56,10 @@ class PredictionEngineTest {
         assertTrue(pred.medical.expectedEntries > 0.0 && pred.medical.probAtLeastOne in 0.0..100.0)
         assertTrue(pred.cards.totalExpectedYellow > 0.0 && pred.cards.redCardProbPct in 0.0..100.0)
         assertTrue(pred.corners.totalExpectedCorners > 4.0)
+        assertTrue("Expected >= 12 recommended picks, got ${pred.topPicks.size}", pred.topPicks.size >= 12)
+        assertTrue(pred.specials.doubleChance1X in 0.0..100.0)
+        assertTrue(pred.specials.dnbHomePct in 0.0..100.0)
+        assertTrue(pred.specials.firstHalfOver05Pct in 0.0..100.0)
     }
 
     @Test
@@ -73,5 +77,6 @@ class PredictionEngineTest {
         assertTrue(pred.cards.totalExpectedYellow >= 5.0)
         assertTrue(pred.medical.expectedEntries >= 1.5)
         assertTrue(pred.overUnder.lines.first { it.line == 2.5 }.overPct == 100.0)
+        assertTrue(pred.topPicks.size >= 12)
     }
 }

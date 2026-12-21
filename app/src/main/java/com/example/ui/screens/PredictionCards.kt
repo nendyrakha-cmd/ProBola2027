@@ -12,30 +12,41 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Balance
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MedicalServices
 import androidx.compose.material.icons.rounded.SportsSoccer
 import androidx.compose.material.icons.rounded.Style
 import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.AiTacticalInsight
 import com.example.data.model.CardsPrediction
@@ -43,6 +54,9 @@ import com.example.data.model.CornerPrediction
 import com.example.data.model.HandicapPrediction
 import com.example.data.model.MedicalEntryPrediction
 import com.example.data.model.OverUnderPrediction
+import com.example.data.model.PickRiskTier
+import com.example.data.model.RecommendedPick
+import com.example.data.model.SpecialMarketsPrediction
 import com.example.data.model.XgPrediction
 import com.example.ui.components.MetricPill
 import com.example.ui.components.SectionHeaderRow
@@ -54,6 +68,293 @@ import com.example.ui.theme.MedicalTeal
 import com.example.ui.theme.SkyAway
 import com.example.ui.theme.StadiumLime
 import com.example.ui.theme.TurfEmerald
+
+@Composable
+fun TopRecommendationsCard(picks: List<RecommendedPick>) {
+    var selectedTier by remember { mutableStateOf<PickRiskTier?>(null) }
+    val filtered = remember(picks, selectedTier) {
+        if (selectedTier == null) picks else picks.filter { it.riskTier == selectedTier }
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        border = BorderStroke(1.dp, TurfEmerald.copy(alpha = 0.5f))
+    ) {
+        Column(modifier = Modifier.padding(16.dp)) {
+            SectionHeaderRow(
+                icon = Icons.Rounded.Bolt,
+                title = "Rekomendasi Pilihan (${picks.size})",
+                badgeText = "TERBAIK",
+                accentColor = TurfEmerald
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "Pilihan otomatis terurut dari probabilitas tertinggi hingga nilai tinggi di semua pasar.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // Risk tier filter chips
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    FilterChip(
+                        selected = selectedTier == null,
+                        onClick = { selectedTier = null },
+                        label = { Text("Semua (${picks.size})", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TurfEmerald.copy(alpha = 0.22f),
+                            selectedLabelColor = TurfEmerald
+                        )
+                    )
+                }
+                items(PickRiskTier.entries) { tier ->
+                    val count = picks.count { it.riskTier == tier }
+                    val accent = tierAccentColor(tier)
+                    FilterChip(
+                        selected = selectedTier == tier,
+                        onClick = { selectedTier = if (selectedTier == tier) null else tier },
+                        label = { Text("${tier.label} ($count)", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = accent.copy(alpha = 0.22f),
+                            selectedLabelColor = accent
+                        )
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            if (filtered.isEmpty()) {
+                Text(
+                    text = "Belum ada rekomendasi di kategori ini untuk pertandingan ini.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            } else {
+                filtered.forEachIndexed { idx, pick ->
+                    val accent = tierAccentColor(pick.riskTier)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
+                        border = BorderStroke(0.6.dp, accent.copy(alpha = 0.28f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Surface(
+                                        color = accent.copy(alpha = 0.16f),
+                                        shape = RoundedCornerShape(5.dp)
+                                    ) {
+                                        Text(
+                                            text = pick.riskTier.label,
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                color = accent,
+                                                fontWeight = FontWeight.Bold
+                                            ),
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = pick.category,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "${idx + 1}. ${pick.pickLabel}",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = pick.rationale,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = accent.copy(alpha = 0.16f),
+                                border = BorderStroke(0.75.dp, accent.copy(alpha = 0.45f))
+                            ) {
+                                Text(
+                                    text = "${pick.confidencePct}%",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontFamily = JetBrainsMonoFamily,
+                                        fontWeight = FontWeight.Bold,
+                                        color = accent
+                                    ),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun tierAccentColor(tier: PickRiskTier): Color = when (tier) {
+    PickRiskTier.AMAN -> TurfEmerald
+    PickRiskTier.MENENGAH -> SkyAway
+    PickRiskTier.AGRESIF -> AmberCard
+}
+
+@Composable
+fun SpecialMarketsCard(
+    homeName: String,
+    awayName: String,
+    specials: SpecialMarketsPrediction
+) {
+    AnalyticsCard {
+        SectionHeaderRow(
+            icon = Icons.Rounded.Layers,
+            title = "Pasar Spesial & Kombo",
+            badgeText = "EKSTRA",
+            accentColor = StadiumLime
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Smart Combo highlight
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = StadiumLime.copy(alpha = 0.12f),
+            border = BorderStroke(0.75.dp, StadiumLime.copy(alpha = 0.4f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Kombo Cerdas Utama",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = specials.comboPickLabel,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = StadiumLime
+                        )
+                    )
+                }
+                Text(
+                    text = "${specials.comboPickPct}%",
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = JetBrainsMonoFamily,
+                        fontWeight = FontWeight.Bold,
+                        color = StadiumLime
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Peluang Ganda (Double Chance)",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            MetricPill("1X (${homeName.take(6)}/S)", "${specials.doubleChance1X}%", TurfEmerald, Modifier.weight(1f))
+            MetricPill("12 (No Seri)", "${specials.doubleChance12}%", StadiumLime, Modifier.weight(1f))
+            MetricPill("X2 (${awayName.take(6)}/S)", "${specials.doubleChanceX2}%", SkyAway, Modifier.weight(1f))
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Draw No Bet & Clean Sheet",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            MetricPill("DNB ${homeName.take(6)}", "${specials.dnbHomePct}%", TurfEmerald, Modifier.weight(1f))
+            MetricPill("DNB ${awayName.take(6)}", "${specials.dnbAwayPct}%", SkyAway, Modifier.weight(1f))
+            MetricPill("CS ${homeName.take(6)}", "${specials.cleanSheetHomePct}%", MedicalTeal, Modifier.weight(1f))
+            MetricPill("CS ${awayName.take(6)}", "${specials.cleanSheetAwayPct}%", MedicalTeal, Modifier.weight(1f))
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = "Babak 1 & Rentang Total Gol",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            ProbabilityMiniBar("HT O 0.5", specials.firstHalfOver05Pct, TurfEmerald, Modifier.weight(1f))
+            ProbabilityMiniBar("HT O 1.5", specials.firstHalfOver15Pct, SkyAway, Modifier.weight(1f))
+            ProbabilityMiniBar("0-1 Gol", specials.goals0to1Pct, AmberCard, Modifier.weight(1f))
+            ProbabilityMiniBar("2-3 Gol", specials.goals2to3Pct, TurfEmerald, Modifier.weight(1f))
+            ProbabilityMiniBar("4+ Gol", specials.goals4PlusPct, CrimsonLive, Modifier.weight(1f))
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text("Corner Terbanyak", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(specials.mostCornersTeam, style = MaterialTheme.typography.titleSmall.copy(color = SkyAway, fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Surface(
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHighest
+            ) {
+                Column(modifier = Modifier.padding(10.dp)) {
+                    Text("Kartu Terbanyak", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(specials.mostCardsTeam, style = MaterialTheme.typography.titleSmall.copy(color = AmberCard, fontWeight = FontWeight.Bold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun XgPredictionCard(
@@ -80,7 +381,6 @@ fun XgPredictionCard(
         )
         Spacer(modifier = Modifier.height(14.dp))
 
-        // 1X2 Probability Bar
         Text(
             text = "Probabilitas Hasil (1X2)",
             style = MaterialTheme.typography.labelMedium,
@@ -306,7 +606,6 @@ fun HandicapPredictionCard(
             }
         }
         Spacer(modifier = Modifier.height(12.dp))
-        // Asian lines header
         Row(modifier = Modifier.fillMaxWidth()) {
             Text(homeName.take(8), style = MaterialTheme.typography.labelSmall, color = TurfEmerald, modifier = Modifier.weight(1f))
             Text("Garis AH", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(74.dp), textAlign = TextAlign.Center)
@@ -612,13 +911,14 @@ private fun ProbabilityMiniBar(
         color = MaterialTheme.colorScheme.surfaceContainerHighest
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
@@ -627,7 +927,8 @@ private fun ProbabilityMiniBar(
                     fontFamily = JetBrainsMonoFamily,
                     fontWeight = FontWeight.Bold,
                     color = color
-                )
+                ),
+                maxLines = 1
             )
         }
     }

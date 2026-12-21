@@ -137,10 +137,11 @@ fun LeaguesScreen(
         ) {
             items(LeagueRegion.entries, key = { it.name }) { region ->
                 val selected = selectedRegion == region
+                val count = remember(region) { com.example.data.model.LeagueCatalog.leaguesForRegion(region).size }
                 FilterChip(
                     selected = selected,
                     onClick = { viewModel.setRegion(region) },
-                    label = { Text(region.labelId, style = MaterialTheme.typography.labelLarge) },
+                    label = { Text("${region.labelId} ($count)", style = MaterialTheme.typography.labelLarge) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = TurfEmerald.copy(alpha = 0.2f),
                         selectedLabelColor = TurfEmerald

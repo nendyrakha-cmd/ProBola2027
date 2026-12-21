@@ -23,10 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoGraph
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,12 +38,16 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,11 +90,15 @@ fun ScheduleScreen(
     val selectedDate by viewModel.selectedDate.collectAsStateWithLifecycle()
     val selectedRegion by viewModel.selectedRegion.collectAsStateWithLifecycle()
     val liveOnly by viewModel.liveOnly.collectAsStateWithLifecycle()
+    val matchQuery by viewModel.matchQuery.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    var showSearch by remember { mutableStateOf(false) }
 
     val allMatches = (uiState as? MatchesUiState.Success)?.matches.orEmpty()
     val liveCount = remember(allMatches) { allMatches.count { it.state == MatchState.LIVE } }
-    val visibleMatches = remember(allMatches, liveOnly) { viewModel.filterVisible(allMatches, liveOnly) }
+    val visibleMatches = remember(allMatches, liveOnly, matchQuery) {
+        viewModel.filterVisible(allMatches, liveOnly, matchQuery)
+    }
     val grouped = remember(visibleMatches) { visibleMatches.groupBy { it.leagueSlug } }
 
     LazyColumn(
@@ -105,9 +115,44 @@ fun ScheduleScreen(
                 totalCount = allMatches.size,
                 darkTheme = darkTheme,
                 isRefreshing = isRefreshing,
+                showSearch = showSearch,
+                onToggleSearch = {
+                    showSearch = !showSearch
+                    if (!showSearch) viewModel.setMatchQuery("")
+                },
                 onToggleTheme = onToggleTheme,
                 onRefresh = { viewModel.refresh() }
             )
+        }
+
+        if (showSearch) {
+            item(key = "search_bar") {
+                OutlinedTextField(
+                    value = matchQuery,
+                    onValueChange = { viewModel.setMatchQuery(it) },
+                    placeholder = { Text("Filter cepat nama tim, liga, atau negara…") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (matchQuery.isNotEmpty()) {
+                            IconButton(onClick = { viewModel.setMatchQuery("") }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Hapus filter")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        focusedBorderColor = TurfEmerald,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .testTag("schedule_search_input")
+                )
+            }
         }
 
         // Date Selector Strip
@@ -221,7 +266,7 @@ fun ScheduleScreen(
                             subtitle = if (liveOnly) {
                                 "Matikan filter LIVE untuk melihat semua jadwal yang bisa diprediksi hari ini."
                             } else {
-                                "Geser tanggal ke atas/bawah atau jelajahi 50+ liga dunia di tab Liga."
+                                "Geser tanggal ke atas/bawah atau jelajahi 90+ liga dunia di tab Liga."
                             },
                             actionLabel = if (liveOnly) "Tampilkan Semua Laga" else "Jelajahi Semua Liga",
                             onAction = {
@@ -252,7 +297,7 @@ fun ScheduleScreen(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = "Ketuk langsung pertandingan mana saja untuk melihat prediksi xG, O/U, Handicap, Medis, Kartu & Corner.",
+                                    text = "Ketuk langsung pertandingan mana saja untuk 14 rekomendasi pilihan, xG, O/U, Handicap, Medis, Kartu, Corner & Kombo.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
@@ -291,6 +336,8 @@ private fun HeroStadiumBanner(
     totalCount: Int,
     darkTheme: Boolean,
     isRefreshing: Boolean,
+    showSearch: Boolean,
+    onToggleSearch: () -> Unit,
     onToggleTheme: () -> Unit,
     onRefresh: () -> Unit
 ) {
@@ -356,6 +403,16 @@ private fun HeroStadiumBanner(
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
+                        onClick = onToggleSearch,
+                        modifier = Modifier.testTag("toggle_schedule_search_button")
+                    ) {
+                        Icon(
+                            imageVector = if (showSearch) Icons.Rounded.Close else Icons.Rounded.Search,
+                            contentDescription = "Cari laga atau tim",
+                            tint = if (showSearch) TurfEmerald else Color.White
+                        )
+                    }
+                    IconButton(
                         onClick = onRefresh,
                         modifier = Modifier.testTag("refresh_schedule_button")
                     ) {
@@ -403,8 +460,8 @@ private fun HeroStadiumBanner(
                     modifier = Modifier.weight(1f)
                 )
                 HeroStatBadge(
-                    label = "Metrik Prediksi",
-                    value = "6 Pasar",
+                    label = "Rekomendasi",
+                    value = "14 Pilihan",
                     accent = StadiumLime,
                     modifier = Modifier.weight(1f)
                 )

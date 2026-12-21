@@ -2,6 +2,12 @@ package com.example.data.model
 
 enum class MatchState { PRE, LIVE, POST }
 
+enum class PickRiskTier(val label: String) {
+    AMAN("Aman"),
+    MENENGAH("Menengah"),
+    AGRESIF("Nilai Tinggi")
+}
+
 data class TeamInfo(
     val id: String,
     val name: String,
@@ -129,6 +135,34 @@ data class EuropeanHandicapPick(
     val bestPick: String
 )
 
+data class RecommendedPick(
+    val id: String,
+    val category: String,
+    val pickLabel: String,
+    val confidencePct: Double,
+    val riskTier: PickRiskTier,
+    val rationale: String
+)
+
+data class SpecialMarketsPrediction(
+    val doubleChance1X: Double,
+    val doubleChanceX2: Double,
+    val doubleChance12: Double,
+    val dnbHomePct: Double,
+    val dnbAwayPct: Double,
+    val cleanSheetHomePct: Double,
+    val cleanSheetAwayPct: Double,
+    val firstHalfOver05Pct: Double,
+    val firstHalfOver15Pct: Double,
+    val goals0to1Pct: Double,
+    val goals2to3Pct: Double,
+    val goals4PlusPct: Double,
+    val mostCornersTeam: String,
+    val mostCardsTeam: String,
+    val comboPickLabel: String,
+    val comboPickPct: Double
+)
+
 data class XgPrediction(
     val homeXg: Double,
     val awayXg: Double,
@@ -195,6 +229,8 @@ data class MatchPrediction(
     val medical: MedicalEntryPrediction,
     val cards: CardsPrediction,
     val corners: CornerPrediction,
+    val specials: SpecialMarketsPrediction,
+    val topPicks: List<RecommendedPick>,
     val dataSourceSummary: String
 )
 
