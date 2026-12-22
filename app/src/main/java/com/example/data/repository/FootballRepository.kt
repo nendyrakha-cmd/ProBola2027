@@ -56,6 +56,9 @@ class FootballRepository(
     fun getLeagueInfo(slug: String): LeagueInfo =
         apiFootball?.getLeagueInfo(slug) ?: LeagueCatalog.getLeague(slug)
 
+    suspend fun fetchIndonesiaLeaguesFromApi(): List<LeagueInfo> =
+        apiFootball?.fetchIndonesiaLeagues().orEmpty()
+
     private fun apiLeagueSlug(leagueSlug: String): String =
         if (leagueSlug == "global.soccer" || leagueSlug.startsWith("espn.l")) "all" else leagueSlug
 

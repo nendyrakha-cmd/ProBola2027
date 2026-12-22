@@ -148,6 +148,7 @@ class ScheduleViewModel(
                 val targetSlugs = when (region) {
                     LeagueRegion.ALL -> LeagueCatalog.allLeagues.map { it.slug }
                     LeagueRegion.POPULAR -> LeagueCatalog.leaguesForRegion(LeagueRegion.POPULAR).map { it.slug }
+                    LeagueRegion.INDONESIA -> LeagueCatalog.leaguesForRegion(LeagueRegion.INDONESIA).map { it.slug }
                     LeagueRegion.EUROPE -> LeagueCatalog.leaguesForRegion(LeagueRegion.EUROPE).map { it.slug }
                     LeagueRegion.ASIA_ID -> LeagueCatalog.leaguesForRegion(LeagueRegion.ASIA_ID).map { it.slug }
                     LeagueRegion.AMERICAS -> LeagueCatalog.leaguesForRegion(LeagueRegion.AMERICAS).map { it.slug }
@@ -213,8 +214,10 @@ class ScheduleViewModel(
                     entry.value.any { it.state == MatchState.LIVE }
                 }.thenByDescending { entry ->
                     val slug = entry.key
+                    val first = entry.value.first()
                     val afId = ApiFootballParser.extractLeagueId(slug)
-                    (afId != null && ApiFootballParser.isPopularLeague(afId)) ||
+                    (afId != null && ApiFootballParser.isPopularLeague(afId, first.leagueCountry, first.leagueName)) ||
+                        ApiFootballParser.isIndonesiaLeague(first.leagueCountry, first.leagueName) ||
                         LeagueCatalog.bySlug[slug]?.isPopular == true
                 }.thenByDescending { entry ->
                     entry.value.size
@@ -248,16 +251,67 @@ class LeaguesViewModel(
     private val _leagueDetailState = MutableStateFlow<LeagueDetailUiState>(LeagueDetailUiState.Loading)
     val leagueDetailState: StateFlow<LeagueDetailUiState> = _leagueDetailState.asStateFlow()
 
+    private val _dynamicIndonesiaLeagues = MutableStateFlow<List<LeagueInfo>>(emptyList())
+    val dynamicIndonesiaLeagues: StateFlow<List<LeagueInfo>> = _dynamicIndonesiaLeagues.asStateFlow()
+
+    init {
+        loadIndonesiaLeaguesIfAvailable()
+    }
+
+    private fun loadIndonesiaLeaguesIfAvailable() {
+        viewModelScope.launch {
+            try {
+                val fetched = repository.fetchIndonesiaLeaguesFromApi()
+                if (fetched.isNotEmpty()) {
+                    _dynamicIndonesiaLeagues.value = fetched
+                }
+            } catch (_: CancellationException) {
+            } catch (e: Exception) {
+                Log.w("LeaguesViewModel", "Dynamic Indonesia leagues failed: ${e.message}")
+            }
+        }
+    }
+
     fun setRegion(region: LeagueRegion) {
         _selectedRegion.value = region
+        if (region == LeagueRegion.INDONESIA && _dynamicIndonesiaLeagues.value.isEmpty()) {
+            loadIndonesiaLeaguesIfAvailable()
+        }
     }
 
     fun setQuery(query: String) {
         _searchQuery.value = query
     }
 
-    fun getFilteredLeagues(region: LeagueRegion, query: String): List<LeagueInfo> {
-        val base = LeagueCatalog.leaguesForRegion(region)
+    fun getAllLeaguesCombined(dynamicIdn: List<LeagueInfo> = _dynamicIndonesiaLeagues.value): List<LeagueInfo> {
+        if (dynamicIdn.isEmpty()) return LeagueCatalog.allLeagues
+        val merged = LinkedHashMap<String, LeagueInfo>()
+        dynamicIdn.forEach { merged[it.slug] = it }
+        LeagueCatalog.allLeagues.forEach { info ->
+            if (!merged.containsKey(info.slug)) {
+                merged[info.slug] = info
+            }
+        }
+        return merged.values.toList()
+    }
+
+    fun getFilteredLeagues(
+        region: LeagueRegion,
+        query: String,
+        dynamicIdn: List<LeagueInfo> = _dynamicIndonesiaLeagues.value
+    ): List<LeagueInfo> {
+        val combined = getAllLeaguesCombined(dynamicIdn)
+        val base = when (region) {
+            LeagueRegion.ALL -> combined
+            LeagueRegion.POPULAR -> combined.filter { it.isPopular }
+            LeagueRegion.INDONESIA -> combined.filter {
+                it.region == LeagueRegion.INDONESIA || it.country.equals("Indonesia", ignoreCase = true)
+            }
+            LeagueRegion.ASIA_ID -> combined.filter {
+                it.region == LeagueRegion.ASIA_ID || it.region == LeagueRegion.INDONESIA
+            }
+            else -> combined.filter { it.region == region }
+        }
         val q = query.trim().lowercase(Locale.ROOT)
         if (q.isEmpty()) return base
         return base.filter {

@@ -50,6 +50,11 @@ interface ApiFootballService {
         @Query("season") season: Int
     ): ResponseBody
 
+    @GET("leagues")
+    suspend fun getLeaguesByCountry(
+        @Query("country") country: String
+    ): ResponseBody
+
     companion object {
         private const val BASE_URL = "https://v3.football.api-sports.io/"
 

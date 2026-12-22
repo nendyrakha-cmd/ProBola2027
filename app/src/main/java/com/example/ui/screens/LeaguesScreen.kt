@@ -59,7 +59,10 @@ fun LeaguesScreen(
 ) {
     val selectedRegion by viewModel.selectedRegion.collectAsStateWithLifecycle()
     val query by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val leagues = remember(selectedRegion, query) { viewModel.getFilteredLeagues(selectedRegion, query) }
+    val dynamicIndonesia by viewModel.dynamicIndonesiaLeagues.collectAsStateWithLifecycle()
+    val leagues = remember(selectedRegion, query, dynamicIndonesia) {
+        viewModel.getFilteredLeagues(selectedRegion, query, dynamicIndonesia)
+    }
 
     Column(
         modifier = modifier
@@ -137,19 +140,23 @@ fun LeaguesScreen(
         ) {
             items(LeagueRegion.entries, key = { it.name }) { region ->
                 val selected = selectedRegion == region
-                val count = remember(region) { com.example.data.model.LeagueCatalog.leaguesForRegion(region).size }
+                val count = remember(region, dynamicIndonesia) {
+                    viewModel.getFilteredLeagues(region, "", dynamicIndonesia).size
+                }
+                val accent = if (region == LeagueRegion.INDONESIA) com.example.ui.theme.CrimsonLive else TurfEmerald
                 FilterChip(
                     selected = selected,
                     onClick = { viewModel.setRegion(region) },
+                    modifier = Modifier.testTag("leagues_region_chip_${region.name}"),
                     label = { Text("${region.labelId} ($count)", style = MaterialTheme.typography.labelLarge) },
                     colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TurfEmerald.copy(alpha = 0.2f),
-                        selectedLabelColor = TurfEmerald
+                        selectedContainerColor = accent.copy(alpha = 0.2f),
+                        selectedLabelColor = accent
                     ),
                     border = FilterChipDefaults.filterChipBorder(
                         enabled = true,
                         selected = selected,
-                        selectedBorderColor = TurfEmerald.copy(alpha = 0.65f),
+                        selectedBorderColor = accent.copy(alpha = 0.65f),
                         borderColor = MaterialTheme.colorScheme.outlineVariant
                     )
                 )
@@ -192,8 +199,9 @@ private fun LeagueRowCard(
             modifier = Modifier.padding(14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val isIdn = league.countryCode == "IDN"
             Surface(
-                color = MaterialTheme.colorScheme.primaryContainer,
+                color = if (isIdn) com.example.ui.theme.CrimsonLive.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.size(44.dp)
             ) {
@@ -203,7 +211,7 @@ private fun LeagueRowCard(
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontFamily = JetBrainsMonoFamily,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                            color = if (isIdn) com.example.ui.theme.CrimsonLive else MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     )
                 }

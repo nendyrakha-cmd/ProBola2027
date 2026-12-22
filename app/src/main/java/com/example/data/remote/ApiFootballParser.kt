@@ -52,9 +52,18 @@ object ApiFootballParser {
         88, 94, 103, 113, 119, 144, 179, 203, // NED, POR, NOR, SWE, DEN, BEL, SCO, TUR
         135, 136, 137, // Italy Serie A, Serie B, Coppa Italia
         140, 141, 143, // Spain La Liga, La Liga 2, Copa del Rey
-        98, 292, 307, 274, 275, // Japan J1, Korea K1, Saudi Pro, Indonesia Liga 1 & Liga 2
+        98, 292, 307, 194, 274, 275, 656, 7552, // Japan J1, Korea K1, Saudi Pro, Indonesia leagues & cups
         253, 262, 71, 128, 848 // MLS, Liga MX, Brazil A, Argentina, UECL
     )
+
+    fun isIndonesiaLeague(country: String, leagueName: String): Boolean {
+        val c = country.trim()
+        val ln = leagueName.lowercase(Locale.ROOT)
+        return c.equals("Indonesia", ignoreCase = true) ||
+            ln.contains("indonesia") ||
+            ln.contains("piala presiden") ||
+            ln.contains("liga nusantara")
+    }
 
     private val europeCountries = setOf(
         "England", "Spain", "Italy", "Germany", "France", "Netherlands", "Portugal", "Turkey",
@@ -90,7 +99,8 @@ object ApiFootballParser {
         }
     }
 
-    fun isPopularLeague(leagueId: Int): Boolean = leagueId in popularLeagueIds
+    fun isPopularLeague(leagueId: Int, country: String = "", leagueName: String = ""): Boolean =
+        leagueId in popularLeagueIds || isIndonesiaLeague(country, leagueName)
 
     fun extractError(root: JSONObject): String? {
         val errorsObj = root.optJSONObject("errors")
@@ -375,17 +385,72 @@ object ApiFootballParser {
         return rows.sortedBy { it.rank }
     }
 
+    fun parseLeaguesResponse(jsonStr: String): Pair<List<LeagueInfo>, Map<Int, Int>> {
+        val root = JSONObject(jsonStr)
+        val response = root.optJSONArray("response") ?: return emptyList<LeagueInfo>() to emptyMap()
+        val list = mutableListOf<LeagueInfo>()
+        val seasonsById = mutableMapOf<Int, Int>()
+
+        for (i in 0 until response.length()) {
+            val item = response.optJSONObject(i) ?: continue
+            val leagueObj = item.optJSONObject("league") ?: continue
+            val id = leagueObj.optInt("id").takeIf { it > 0 } ?: continue
+            val name = leagueObj.optString("name").ifBlank { continue }
+            val countryObj = item.optJSONObject("country")
+            val countryName = countryObj?.optString("name").orEmpty().ifBlank { "Indonesia" }
+            val seasons = item.optJSONArray("seasons")
+            var latestSeason: Int? = null
+            if (seasons != null) {
+                for (s in 0 until seasons.length()) {
+                    val se = seasons.optJSONObject(s) ?: continue
+                    val year = se.optInt("year")
+                    val current = se.optBoolean("current", false)
+                    if (current && year > 0) {
+                        latestSeason = year
+                        break
+                    }
+                    if (year > (latestSeason ?: 0)) latestSeason = year
+                }
+            }
+            if (latestSeason != null && latestSeason > 0) {
+                seasonsById[id] = latestSeason
+            }
+            val isIdn = isIndonesiaLeague(countryName, name)
+            val slug = "$SLUG_PREFIX$id"
+            list.add(
+                LeagueInfo(
+                    slug = slug,
+                    name = name,
+                    country = countryName,
+                    countryCode = deriveCountryCode(countryName),
+                    region = if (isIdn) LeagueRegion.INDONESIA else classifyRegion(countryName, name),
+                    isPopular = isPopularLeague(id, countryName, name),
+                    physicalityFactor = if (isIdn) 1.20 else 1.0,
+                    avgGoalsPerGame = if (isIdn) 2.58 else 2.68,
+                    avgCornersPerGame = if (isIdn) 9.4 else 9.8,
+                    avgYellowPerGame = if (isIdn) 4.9 else 4.1
+                )
+            )
+        }
+        return list.sortedBy { it.name } to seasonsById
+    }
+
     fun buildLeagueInfoFromMeta(slug: String, fallbackName: String = "", country: String = ""): LeagueInfo {
         val leagueId = extractLeagueId(slug) ?: 0
         val cleanCountry = country.ifBlank { "Internasional" }
         val cleanName = fallbackName.ifBlank { "Liga #$leagueId" }
+        val isIdn = isIndonesiaLeague(cleanCountry, cleanName)
         return LeagueInfo(
             slug = slug,
             name = cleanName,
             country = cleanCountry,
             countryCode = deriveCountryCode(cleanCountry),
-            region = classifyRegion(cleanCountry, cleanName),
-            isPopular = isPopularLeague(leagueId)
+            region = if (isIdn) LeagueRegion.INDONESIA else classifyRegion(cleanCountry, cleanName),
+            isPopular = isPopularLeague(leagueId, cleanCountry, cleanName),
+            physicalityFactor = if (isIdn) 1.20 else 1.0,
+            avgGoalsPerGame = if (isIdn) 2.58 else 2.68,
+            avgCornersPerGame = if (isIdn) 9.4 else 9.8,
+            avgYellowPerGame = if (isIdn) 4.9 else 4.1
         )
     }
 

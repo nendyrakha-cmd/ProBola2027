@@ -3,6 +3,7 @@ package com.example.data.model
 enum class LeagueRegion(val labelId: String) {
     ALL("Semua"),
     POPULAR("Populer"),
+    INDONESIA("Indonesia"),
     EUROPE("Eropa"),
     ASIA_ID("Asia & ID"),
     AMERICAS("Amerika"),
@@ -34,7 +35,8 @@ object LeagueCatalog {
         LeagueInfo("uefa.europa", "UEFA Europa League", "Eropa", "UEL", LeagueRegion.EUROPE, isPopular = true, physicalityFactor = 1.08, avgGoalsPerGame = 2.86, avgCornersPerGame = 9.9, avgYellowPerGame = 4.4),
         LeagueInfo("uefa.europa.conf", "UEFA Conference League", "Eropa", "UECL", LeagueRegion.EUROPE, isPopular = true, physicalityFactor = 1.05, avgGoalsPerGame = 2.82, avgCornersPerGame = 9.7, avgYellowPerGame = 4.2),
         LeagueInfo("uefa.wchampions", "UEFA Women's Champions League", "Eropa", "UWCL", LeagueRegion.EUROPE, physicalityFactor = 0.92, avgGoalsPerGame = 3.05, avgCornersPerGame = 9.4, avgYellowPerGame = 2.8),
-        LeagueInfo("idn.1", "Liga 1 Indonesia", "Indonesia", "IDN", LeagueRegion.ASIA_ID, isPopular = true, physicalityFactor = 1.18, avgGoalsPerGame = 2.65, avgCornersPerGame = 9.5, avgYellowPerGame = 4.8),
+        LeagueInfo("idn.1", "Liga 1 Indonesia", "Indonesia", "IDN", LeagueRegion.INDONESIA, isPopular = true, physicalityFactor = 1.18, avgGoalsPerGame = 2.65, avgCornersPerGame = 9.5, avgYellowPerGame = 4.8),
+        LeagueInfo("idn.2", "Liga 2 Indonesia", "Indonesia", "IDN", LeagueRegion.INDONESIA, isPopular = true, physicalityFactor = 1.22, avgGoalsPerGame = 2.42, avgCornersPerGame = 9.2, avgYellowPerGame = 5.1),
         LeagueInfo("sau.1", "Saudi Pro League", "Arab Saudi", "KSA", LeagueRegion.ASIA_ID, isPopular = true, physicalityFactor = 1.05, avgGoalsPerGame = 2.92, avgCornersPerGame = 9.8, avgYellowPerGame = 4.3),
 
         // === MORE EUROPEAN LEAGUES & CUPS ===
@@ -145,6 +147,7 @@ object LeagueCatalog {
         "uefa.europa.conf",
         "eng.2",
         "idn.1",
+        "idn.2",
         "sau.1",
         "ned.1",
         "por.1",
@@ -162,6 +165,8 @@ object LeagueCatalog {
     fun leaguesForRegion(region: LeagueRegion): List<LeagueInfo> = when (region) {
         LeagueRegion.ALL -> allLeagues
         LeagueRegion.POPULAR -> allLeagues.filter { it.isPopular }
+        LeagueRegion.INDONESIA -> allLeagues.filter { it.region == LeagueRegion.INDONESIA || it.country.equals("Indonesia", ignoreCase = true) }
+        LeagueRegion.ASIA_ID -> allLeagues.filter { it.region == LeagueRegion.ASIA_ID || it.region == LeagueRegion.INDONESIA }
         else -> allLeagues.filter { it.region == region }
     }
 

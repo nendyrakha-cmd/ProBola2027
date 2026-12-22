@@ -43,6 +43,7 @@ class ApiFootballCoordinator(
     private val leagueInfoCache = ConcurrentHashMap<String, LeagueInfo>()
     private val detailCache = ConcurrentHashMap<String, TimedEntry<MatchDetail>>()
     private val standingsCache = ConcurrentHashMap<String, TimedEntry<List<StandingRow>>>()
+    private var indonesiaLeaguesCache: TimedEntry<List<LeagueInfo>>? = null
 
     private fun toIsoDate(yyyyMmDd: String): String =
         if (yyyyMmDd.length == 8 && !yyyyMmDd.contains('-')) {
@@ -104,12 +105,41 @@ class ApiFootballCoordinator(
             LeagueRegion.ALL -> matches
             LeagueRegion.POPULAR -> matches.filter {
                 val id = ApiFootballParser.extractLeagueId(it.leagueSlug)
-                id != null && ApiFootballParser.isPopularLeague(id)
+                (id != null && ApiFootballParser.isPopularLeague(id, it.leagueCountry, it.leagueName)) ||
+                    ApiFootballParser.isIndonesiaLeague(it.leagueCountry, it.leagueName)
+            }
+            LeagueRegion.INDONESIA -> matches.filter {
+                ApiFootballParser.isIndonesiaLeague(it.leagueCountry, it.leagueName)
             }
             else -> matches.filter {
                 ApiFootballParser.classifyRegion(it.leagueCountry, it.leagueName) == region
             }
         }
+
+    suspend fun fetchIndonesiaLeagues(): List<LeagueInfo> {
+        val now = System.currentTimeMillis()
+        indonesiaLeaguesCache?.let { entry ->
+            if (now - entry.fetchedAtMs < LEAGUES_TTL_MS && entry.value.isNotEmpty()) {
+                return entry.value
+            }
+        }
+        return try {
+            val raw = api.getLeaguesByCountry("Indonesia").string()
+            val (leagues, seasons) = ApiFootballParser.parseLeaguesResponse(raw)
+            if (leagues.isNotEmpty()) {
+                seasons.forEach { (id, season) -> leagueSeasonCache[id] = season }
+                leagues.forEach { info -> leagueInfoCache[info.slug] = info }
+                indonesiaLeaguesCache = TimedEntry(leagues, now)
+                leagues
+            } else {
+                leagueInfoCache.values.filter { ApiFootballParser.isIndonesiaLeague(it.country, it.name) }
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "API-Football Indonesia leagues failed: ${e.message}")
+            indonesiaLeaguesCache?.value
+                ?: leagueInfoCache.values.filter { ApiFootballParser.isIndonesiaLeague(it.country, it.name) }
+        }
+    }
 
     fun getLeagueInfo(slug: String): LeagueInfo? = leagueInfoCache[slug]
 
@@ -279,5 +309,6 @@ class ApiFootballCoordinator(
         private const val OTHER_DAY_TTL_MS = 15 * 60_000L // 15 minutes
         private const val DETAIL_TTL_MS = 2 * 60_000L // 2 minutes
         private const val STANDINGS_TTL_MS = 30 * 60_000L // 30 minutes
+        private const val LEAGUES_TTL_MS = 24 * 60 * 60_000L // 24 hours
     }
 }

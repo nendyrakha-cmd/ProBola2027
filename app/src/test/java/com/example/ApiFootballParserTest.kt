@@ -149,4 +149,33 @@ class ApiFootballParserTest {
         assertEquals(1, h2h.size)
         assertEquals("H", h2h[0].resultTag)
     }
+
+    @Test
+    fun parseLeaguesResponse_classifiesAllIndonesiaCompetitions() {
+        val leaguesJson = """
+            {
+              "response": [
+                {
+                  "league": { "id": 194, "name": "Liga 1" },
+                  "country": { "name": "Indonesia" },
+                  "seasons": [{ "year": 2026, "current": true }]
+                },
+                {
+                  "league": { "id": 7552, "name": "Piala Presiden" },
+                  "country": { "name": "Indonesia" },
+                  "seasons": [{ "year": 2025, "current": false }, { "year": 2026, "current": true }]
+                }
+              ]
+            }
+        """.trimIndent()
+        val (leagues, seasons) = ApiFootballParser.parseLeaguesResponse(leaguesJson)
+        assertEquals(2, leagues.size)
+        assertEquals(LeagueRegion.INDONESIA, leagues[0].region)
+        assertEquals("IDN", leagues[0].countryCode)
+        assertTrue(leagues[0].isPopular)
+        assertTrue(ApiFootballParser.isIndonesiaLeague("Indonesia", "Liga 1"))
+        assertTrue(ApiFootballParser.isIndonesiaLeague("Indonesia", "Piala Presiden"))
+        assertEquals(2026, seasons[194])
+        assertEquals(2026, seasons[7552])
+    }
 }

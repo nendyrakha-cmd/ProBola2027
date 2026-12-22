@@ -204,6 +204,7 @@ fun ScheduleScreen(
             ) {
                 items(LeagueRegion.entries, key = { it.name }) { region ->
                     val selected = selectedRegion == region
+                    val accent = if (region == LeagueRegion.INDONESIA) CrimsonLive else TurfEmerald
                     FilterChip(
                         selected = selected,
                         onClick = { viewModel.selectRegion(region) },
@@ -215,13 +216,13 @@ fun ScheduleScreen(
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = TurfEmerald.copy(alpha = 0.2f),
-                            selectedLabelColor = TurfEmerald
+                            selectedContainerColor = accent.copy(alpha = 0.2f),
+                            selectedLabelColor = accent
                         ),
                         border = FilterChipDefaults.filterChipBorder(
                             enabled = true,
                             selected = selected,
-                            selectedBorderColor = TurfEmerald.copy(alpha = 0.65f),
+                            selectedBorderColor = accent.copy(alpha = 0.65f),
                             borderColor = MaterialTheme.colorScheme.outlineVariant
                         )
                     )
@@ -328,6 +329,7 @@ fun ScheduleScreen(
 
                 if (visibleMatches.isEmpty()) {
                     item(key = "empty") {
+                        val isIdnFilter = selectedRegion == LeagueRegion.INDONESIA
                         val isFiltered = statusFilter != MatchStatusFilter.ALL || matchQuery.isNotBlank()
                         val emptyTitle = when {
                             isLoadingMore -> "Mencari Laga dari $totalLeagues Liga…"
@@ -335,18 +337,24 @@ fun ScheduleScreen(
                             statusFilter == MatchStatusFilter.UPCOMING -> "Belum Ada Laga Akan Main"
                             statusFilter == MatchStatusFilter.FINISHED -> "Belum Ada Laga Selesai"
                             matchQuery.isNotBlank() -> "Tidak Ada Laga Cocok"
+                            isIdnFilter -> "Belum Ada Laga Indonesia Hari Ini"
                             else -> "Belum Ada Laga di Tanggal Ini"
                         }
                         val emptySubtitle = when {
                             isLoadingMore -> "Sebentar ya, kami sedang memindai seluruh liga dunia secara paralel."
                             statusFilter == MatchStatusFilter.LIVE -> "Pindah ke tab Semua atau Akan Main untuk melihat seluruh jadwal hari ini."
                             isFiltered -> "Hapus filter status atau kata kunci pencarian untuk menampilkan semua laga."
+                            isIdnFilter -> "Geser tanggal 7 hari di atas atau buka tab Liga → Indonesia untuk lihat Liga 1, Liga 2 & klasemen terbaru."
                             else -> "Geser tanggal 7 hari di atas atau jelajahi 90+ liga dunia di tab Liga."
                         }
                         EmptyMatchesCard(
                             title = emptyTitle,
                             subtitle = emptySubtitle,
-                            actionLabel = if (isFiltered) "Tampilkan Semua Laga" else "Jelajahi Semua Liga",
+                            actionLabel = when {
+                                isFiltered -> "Tampilkan Semua Laga"
+                                isIdnFilter -> "Buka Liga Indonesia"
+                                else -> "Jelajahi Semua Liga"
+                            },
                             onAction = {
                                 if (isFiltered) {
                                     viewModel.selectStatusFilter(MatchStatusFilter.ALL)
